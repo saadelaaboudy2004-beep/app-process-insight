@@ -1,0 +1,217 @@
+﻿<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ProcessInsight - Connexion</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=1.6">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            color: #f8fafc;
+            font-family: 'Inter', sans-serif;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            position: relative;
+        }
+        
+        .auth-glow {
+            position: absolute;
+            width: 500px;
+            height: 500px;
+            background: radial-gradient(circle, rgba(217, 119, 6, 0.15) 0%, rgba(244, 63, 94, 0.05) 50%, transparent 100%);
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 1;
+        }
+
+        .auth-container {
+            width: 100%;
+            max-width: 440px;
+            padding: 2rem;
+            z-index: 10;
+        }
+
+        .auth-card {
+            padding: 3rem 2.5rem;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(15, 23, 42, 0.45);
+            backdrop-filter: blur(25px);
+            -webkit-backdrop-filter: blur(25px);
+            border-radius: 24px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+            text-align: center;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+            border: 1px solid rgba(245, 158, 11, 0.15);
+        }
+
+        .auth-card:hover {
+            border-color: rgba(245, 158, 11, 0.25);
+            box-shadow: 0 20px 55px rgba(245, 158, 11, 0.06), 0 20px 50px rgba(0, 0, 0, 0.55);
+        }
+
+        .logo-section {
+            margin-bottom: 2rem;
+        }
+
+        .logo-icon {
+            width: 48px;
+            height: 48px;
+            background: linear-gradient(135deg, var(--sunset-orange), var(--sunset-rose));
+            border-radius: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-family: 'Outfit';
+            color: #fff;
+            box-shadow: 0 4px 15px rgba(217, 119, 6, 0.4);
+            font-size: 1.5rem;
+            margin-bottom: 1rem;
+        }
+
+        .logo-title {
+            font-family: 'Outfit';
+            font-size: 2.2rem;
+            font-weight: 800;
+            color: #fff;
+            letter-spacing: -0.5px;
+            margin: 0;
+        }
+
+        .logo-subtitle {
+            font-size: 0.9rem;
+            color: #94a3b8;
+            margin-top: 0.25rem;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            text-align: left;
+            margin-bottom: 1.25rem;
+        }
+
+        .form-group label {
+            font-size: 0.85rem;
+            color: #94a3b8;
+            font-weight: 500;
+            padding-left: 4px;
+        }
+
+        .auth-input {
+            background: rgba(0, 0, 0, 0.25);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 0.9rem;
+            border-radius: 12px;
+            color: #fff;
+            outline: none;
+            width: 100%;
+            font-family: 'Inter', sans-serif;
+            transition: all 0.3s ease;
+        }
+
+        .auth-input:focus {
+            border-color: var(--sunset-amber);
+            box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
+        }
+
+        .flash {
+            padding: 0.75rem;
+            background: rgba(244, 63, 94, 0.1);
+            border-left: 4px solid #f43f5e;
+            color: #fda4af;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            text-align: left;
+            margin-bottom: 1.5rem;
+        }
+
+        .success-flash {
+            padding: 0.75rem;
+            background: rgba(16, 185, 129, 0.1);
+            border-left: 4px solid #10b981;
+            color: #a7f3d0;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            text-align: left;
+            margin-bottom: 1.5rem;
+        }
+
+        @media (max-width: 560px), (max-height: 620px) {
+            body {
+                overflow-y: auto;
+                align-items: flex-start;
+                padding: 1rem 0;
+            }
+
+            .auth-container {
+                padding: 1rem;
+            }
+        }
+    </style>
+</head>
+<body class="sunset-mesh">
+    <div class="auth-glow"></div>
+
+    <div class="auth-container">
+        <div class="auth-card">
+            
+            <div class="logo-section">
+                <div class="logo-icon">P</div>
+                <h1 class="logo-title">Process<span style="color: var(--sunset-amber);">Insight</span></h1>
+                <p class="logo-subtitle">Intelligence Thermodynamique</p>
+            </div>
+            
+            {% with messages = get_flashed_messages() %}
+              {% if messages %}
+                {% if "Inscription réussie" in messages[0] or "réinitialisé" in messages[0] or "vérifié" in messages[0] %}
+                  <div class="success-flash">{{ messages[0] }}</div>
+                {% else %}
+                  <div class="flash">{{ messages[0] }}</div>
+                {% endif %}
+              {% endif %}
+            {% endwith %}
+
+            <form action="{{ url_for('login') }}" method="POST" style="display: flex; flex-direction: column; gap: 0.5rem;">
+                <div class="form-group">
+                    <label>Nom d'utilisateur</label>
+                    <input type="text" name="username" class="auth-input" placeholder="Entrez votre pseudo" required autocomplete="username">
+                </div>
+                
+                <div class="form-group">
+                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                        <label>Mot de passe</label>
+                        <a href="{{ url_for('forgot_password') }}" style="font-size: 0.8rem; color: var(--sunset-amber); text-decoration: none; font-weight: 500; transition: color 0.2s;" onmouseover="this.style.color='#fff'" onmouseout="this.style.color='var(--sunset-amber)'">Oublié ?</a>
+                    </div>
+                    <input type="password" name="password" class="auth-input" placeholder="••••••••" required autocomplete="current-password">
+                </div>
+                
+                <button type="submit" class="btn-sunset" style="width: 100%; border-radius: 12px; margin-top: 1rem; font-weight: 700; padding: 1.1rem; font-size: 1.05rem;">
+                    Se Connecter ➔
+                </button>
+            </form>
+            
+            <p style="margin-top: 2rem; color: #cbd5e1; font-size: 0.95rem;">
+                Pas encore de compte ? <a href="{{ url_for('register') }}" style="color: var(--sunset-amber); text-decoration: none; font-weight: 600; transition: color 0.2s;" onmouseover="this.style.color='#fff'" onmouseout="this.style.color='var(--sunset-amber)'">Inscrivez-vous</a>
+            </p>
+            
+            <p style="margin-top: 1.5rem; font-size: 0.85rem;">
+                <a href="{{ url_for('index') }}" style="color: #94a3b8; text-decoration: none; opacity: 0.8; transition: all 0.2s; font-weight: 500;" onmouseover="this.style.opacity=1; this.style.color='#fff';" onmouseout="this.style.opacity=0.8; this.style.color='#94a3b8';">➔ Retour à l'accueil</a>
+            </p>
+        </div>
+    </div>
+</body>
+</html>
+

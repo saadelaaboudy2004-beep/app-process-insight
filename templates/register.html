@@ -1,0 +1,245 @@
+﻿<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ProcessInsight - Inscription</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=1.6">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            color: #f8fafc;
+            font-family: 'Inter', sans-serif;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 2rem 1rem;
+            position: relative;
+        }
+
+        .auth-glow {
+            position: absolute;
+            width: 600px;
+            height: 600px;
+            background: radial-gradient(circle, rgba(217, 119, 6, 0.15) 0%, rgba(244, 63, 94, 0.05) 50%, transparent 100%);
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 1;
+        }
+        
+        .auth-container {
+            width: 100%;
+            max-width: 500px;
+            z-index: 10;
+        }
+
+        .auth-card {
+            padding: 2.5rem 2.25rem;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(15, 23, 42, 0.45);
+            backdrop-filter: blur(25px);
+            -webkit-backdrop-filter: blur(25px);
+            border-radius: 24px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+            text-align: center;
+            max-height: 95vh;
+            overflow-y: auto;
+            border: 1px solid rgba(245, 158, 11, 0.15);
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .auth-card:hover {
+            border-color: rgba(245, 158, 11, 0.25);
+            box-shadow: 0 20px 55px rgba(245, 158, 11, 0.06), 0 20px 50px rgba(0, 0, 0, 0.55);
+        }
+
+        .auth-card::-webkit-scrollbar {
+            width: 6px;
+        }
+        .auth-card::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+        }
+
+        .logo-section {
+            margin-bottom: 1.5rem;
+        }
+
+        .logo-icon {
+            width: 44px;
+            height: 44px;
+            background: linear-gradient(135deg, var(--sunset-orange), var(--sunset-rose));
+            border-radius: 10px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-family: 'Outfit';
+            color: #fff;
+            box-shadow: 0 4px 15px rgba(217, 119, 6, 0.4);
+            font-size: 1.35rem;
+            margin-bottom: 0.75rem;
+        }
+
+        .logo-title {
+            font-family: 'Outfit';
+            font-size: 2rem;
+            font-weight: 800;
+            color: #fff;
+            letter-spacing: -0.5px;
+            margin: 0;
+        }
+
+        .logo-subtitle {
+            font-size: 0.85rem;
+            color: #94a3b8;
+            margin-top: 0.2rem;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            text-align: left;
+            margin-bottom: 1rem;
+        }
+
+        .form-group label {
+            font-size: 0.8rem;
+            color: #94a3b8;
+            font-weight: 500;
+            padding-left: 4px;
+        }
+
+        .auth-input {
+            background: rgba(0, 0, 0, 0.25);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 0.8rem;
+            border-radius: 10px;
+            color: #fff;
+            outline: none;
+            width: 100%;
+            font-family: 'Inter', sans-serif;
+            transition: all 0.3s ease;
+            font-size: 0.9rem;
+        }
+
+        .auth-input:focus {
+            border-color: var(--sunset-amber);
+            box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
+        }
+
+        select.auth-input {
+            cursor: pointer;
+            box-sizing: border-box;
+            border-style: solid;
+        }
+
+        select.auth-input option {
+            background-color: #0b0f19;
+            color: #fff;
+        }
+
+        .flash {
+            padding: 0.75rem;
+            background: rgba(244, 63, 94, 0.1);
+            border-left: 4px solid #f43f5e;
+            color: #fda4af;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            text-align: left;
+            margin-bottom: 1.25rem;
+        }
+    </style>
+</head>
+<body class="sunset-mesh">
+    <div class="auth-glow"></div>
+
+    <div class="auth-container">
+        <div class="auth-card">
+            
+            <div class="logo-section">
+                <div class="logo-icon">P</div>
+                <h1 class="logo-title">Process<span style="color: var(--sunset-amber);">Insight</span></h1>
+                <p class="logo-subtitle">Créer votre profil d'expert</p>
+            </div>
+            
+            {% with messages = get_flashed_messages() %}
+              {% if messages %}
+                <div class="flash">{{ messages[0] }}</div>
+              {% endif %}
+            {% endwith %}
+
+            <form action="{{ url_for('register') }}" method="POST" style="display: flex; flex-direction: column; gap: 0.2rem;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                    <div class="form-group">
+                        <label>Prénom</label>
+                        <input type="text" name="first_name" class="auth-input" placeholder="Ex: Jean" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Nom</label>
+                        <input type="text" name="last_name" class="auth-input" placeholder="Ex: Dupont" required>
+                    </div>
+                </div>
+                
+                <div class="form-group">
+                    <label>Nom d'utilisateur (unique)</label>
+                    <input type="text" name="username" class="auth-input" placeholder="Choisissez un pseudo" required autocomplete="username">
+                </div>
+                
+                <div class="form-group">
+                    <label>Adresse e-mail</label>
+                    <input type="email" name="email" class="auth-input" placeholder="jean.dupont@univ.fr" required autocomplete="email">
+                </div>
+                
+                <div class="form-group">
+                    <label>Mot de passe</label>
+                    <input type="password" name="password" class="auth-input" placeholder="Min. 6 caractères" required autocomplete="new-password">
+                </div>
+                
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                    <div class="form-group">
+                        <label>Ville / Pays</label>
+                        <input type="text" name="city_country" class="auth-input" placeholder="Ex: Paris, France" required>
+                    </div>
+                    <div class="form-group">
+                        <label>Âge</label>
+                        <input type="number" name="age" class="auth-input" placeholder="Ex: 23" required min="15" max="100">
+                    </div>
+                </div>
+                
+                <div class="form-group">
+                    <label>Profession / Niveau</label>
+                    <select name="profession" class="auth-input" required>
+                        <option value="" disabled selected>Choisissez votre profil</option>
+                        <option value="Ingénieur">Ingénieur</option>
+                        <option value="Étudiant">Étudiant</option>
+                        <option value="Professeur">Professeur / Enseignant</option>
+                        <option value="Professionnel">Professionnel du secteur</option>
+                        <option value="Autre">Autre</option>
+                    </select>
+                </div>
+                
+                <button type="submit" class="btn-sunset" style="width: 100%; border-radius: 12px; margin-top: 1rem; font-weight: 700; padding: 1rem; font-size: 1.05rem;">
+                    Finaliser l'inscription ➔
+                </button>
+            </form>
+            
+            <p style="margin-top: 1.5rem; color: #cbd5e1; font-size: 0.95rem;">
+                Déjà un compte ? <a href="{{ url_for('login') }}" style="color: var(--sunset-amber); text-decoration: none; font-weight: 600; transition: color 0.2s;" onmouseover="this.style.color='#fff'" onmouseout="this.style.color='var(--sunset-amber)'">Connectez-vous</a>
+            </p>
+            
+            <p style="margin-top: 1rem; font-size: 0.85rem;">
+                <a href="{{ url_for('index') }}" style="color: #94a3b8; text-decoration: none; opacity: 0.8; transition: all 0.2s; font-weight: 500;" onmouseover="this.style.opacity=1; this.style.color='#fff';" onmouseout="this.style.opacity=0.8; this.style.color='#94a3b8';">➔ Retour à l'accueil</a>
+            </p>
+        </div>
+    </div>
+</body>
+</html>
+

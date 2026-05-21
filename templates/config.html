@@ -1,0 +1,417 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<div class="app-container" style="display: flex; justify-content: center;">
+    <aside class="sidebar glass-panel" style="width: min(1040px, 100%);">
+        <h2 style="margin-bottom: 2rem; color: var(--primary);">Configuration ProcessInsight 4.0</h2>
+        
+        <form id="control-form" class="controls" action="{{ url_for('simulate_page') }}" method="POST">
+            
+            <fieldset style="border: 1px solid var(--glass-border); padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem;">
+                <legend style="color: var(--accent); font-weight: bold;">Type de Procédé & Analyse</legend>
+                
+                <div class="control-group" style="margin-bottom: 1rem;">
+                    <label>Procédés Sélectionnés</label>
+                    <p style="font-size:0.85rem; color: var(--accent); margin: 0 0 5px 0; line-height:1.2; font-weight: bold;">
+                        {% for p in selected_processes %}
+                            {{ p|title }}{% if not loop.last %}, {% endif %}
+                        {% endfor %}
+                    </p>
+                    {% for proc in selected_processes %}
+                        <input type="hidden" name="process_types" value="{{ proc }}">
+                    {% endfor %}
+                </div>
+
+                <div class="control-group">
+                    <label>Mode Thermo (Analyse)</label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Méthode de calcul des équilibres (Raoult, NRTL, PR).</p>
+                    <select id="mode_compare" name="mode_compare">
+                        <option value="auto">Auto-Sélection ProcessInsight</option>
+                        <option value="compare">Comparateur Global (Raoult / PR / UNIFAC)</option>
+                    </select>
+                </div>
+            </fieldset>
+
+            <fieldset style="border: 1px solid var(--glass-border); padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem;">
+                <legend style="color: var(--primary); font-weight: bold;">Conditions & Composants</legend>
+                
+                <div class="control-group" style="margin-bottom: 1rem;">
+                    <label>Température (°C) : <span id="temp-val">80</span></label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Température initiale du mélange à traiter.</p>
+                    <input type="range" id="temperature" name="temperature" min="10" max="250" value="80">
+                </div>
+                
+                <div class="control-group" style="margin-bottom: 1rem;">
+                    <label>Pression Système (kPa) : <span id="pres-val">101.3</span></label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Pression d'opération de l'unité (ex: 101.3 pour atmosphérique).</p>
+                    <input type="range" id="pressure" name="pressure" min="10" max="3000" value="101.3" step="10">
+                </div>
+
+        
+                <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
+                    <div class="control-group" style="flex:1;">
+                        <label id="label_comp1">Composant 1</label>
+                        <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Espèce la plus volatile (ou Soluté).</p>
+                        <select id="comp1" name="comp1_id" required>
+                            {% for c in components %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    
+                    <div class="control-group" style="flex:1;">
+                        <label id="label_comp2">Composant 2</label>
+                        <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Espèce la moins volatile (ou Diluant).</p>
+                        <select id="comp2" name="comp2_id" required>
+                            {% for c in components %}<option value="{{ c.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="control-group" style="margin-bottom: 1rem;">
+                    <label id="label_comp3">Composant 3 (Optionnel, Mode Ternaire)</label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Agent matériel supplémentaire (Solvant d'extraction).</p>
+                    <div style="display: flex; gap: 10px;">
+                        <select id="comp3" name="comp3_id" style="flex: 1;">
+                            <option value="">-- Aucun (Mélange Binaire) --</option>
+                            {% for c in components %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+                        </select>
+                        <button type="button" id="btn_suggest" class="btn-primary" style="padding: 5px 10px; font-size: 0.8rem; display: none; background: var(--accent);" onclick="suggestSolvent()">Suggérer</button>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <label>Fraction molaire initiale X1 : <span id="x1-val">0.5</span></label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Concentration du Composant 1 dans la charge d'alimentation.</p>
+                    <input type="range" id="x1_frac" name="x1" min="0.01" max="0.99" step="0.01" value="0.5">
+                </div>
+
+                <div class="control-group" id="x2_group" style="display: none; margin-top: 1rem;">
+                    <label>Fraction molaire initiale X2 : <span id="x2-val">0.25</span></label>
+                    <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Concentration du Composant 2 dans la charge d'alimentation.</p>
+                    <input type="range" id="x2_frac" name="x2" min="0.01" max="0.99" step="0.01" value="0.25">
+                    <div style="margin-top: 0.5rem; color: var(--accent); font-weight: bold;">
+                        Fraction X3 (Calculée) : <span id="x3-val">0.25</span>
+                    </div>
+                </div>
+            </fieldset>
+
+            <div class="stacked-config-container">
+                
+                {% if 'distillation' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">🔥 Distillation (Colonne)</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>x<sub>D</sub> :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Pureté souhaitée au distillat (Tête).</p>
+                            <input type="number" step="0.01" name="dist_x_d" value="0.95">
+                        </div>
+                        <div style="flex:1">
+                            <label>x<sub>B</sub> :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Pureté souhaitée au résidu (Fond).</p>
+                            <input type="number" step="0.01" name="dist_x_b" value="0.05">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Débit Charge F (kmol/h):</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Quantité d'alimentation à séparer.</p>
+                            <input type="number" step="10" name="dist_flow_f" value="100">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px;">
+                        <div style="flex:1">
+                            <label>Reflux R :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Ratio L/D (Liquide renvoyé / Distillat).</p>
+                            <input type="number" step="0.1" name="dist_reflux" value="1.5">
+                        </div>
+                        <div style="flex:1">
+                            <label>q (Alim) :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">État thermique (1=Liq saturé, 0=Vap saturée).</p>
+                            <input type="number" step="0.1" name="dist_feed_q" value="1.0">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if 'flash' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">⚡ Séparateur Flash</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Taux de vaporisation cible (&psi;) :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Fraction vaporisée souhaitée (0 à 1).</p>
+                            <input type="number" step="0.05" min="0.01" max="0.99" name="flash_psi" value="0.5">
+                        </div>
+                        <div style="flex:1">
+                            <label>Perte de charge (kPa) :</label>
+                            <p style="font-size:0.75rem; color:#94a3b8; margin: 0 0 5px 0; line-height:1.2;">Chute de pression (DP).</p>
+                            <input type="number" step="1" name="flash_dp" value="0.0">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+                
+                {% if 'pump' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">⚙️ Pompe Centrifuge</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Débit Vol. (m³/h):</label>
+                            <input type="number" step="1" name="pump_flow_rate" value="100">
+                        </div>
+                        <div style="flex:1">
+                            <label>Pression de refoulement (kPa):</label>
+                            <input type="number" step="1" name="pump_p_out" value="500">
+                        </div>
+                        <div style="flex:1">
+                            <label>Rendement (0-1):</label>
+                            <input type="number" step="0.05" name="pump_efficiency" value="0.75">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if 'compressor' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">💨 Compresseur</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Débit Vol. (m³/h):</label>
+                            <input type="number" step="1" name="comp_flow_rate" value="100">
+                        </div>
+                        <div style="flex:1">
+                            <label>Pression refoulement (kPa):</label>
+                            <input type="number" step="1" name="comp_p_out" value="1500">
+                        </div>
+                        <div style="flex:1">
+                            <label>Rendement (0-1):</label>
+                            <input type="number" step="0.05" name="comp_efficiency" value="0.75">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if 'extraction' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">🧪 Extraction L-L</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Charge L (kg/h):</label>
+                            <input type="number" step="1" name="ext_flow_l" value="100">
+                        </div>
+                        <div style="flex:1">
+                            <label>Solvant V (kg/h):</label>
+                            <input type="number" step="1" name="ext_flow_v" value="150">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px;">
+                        <div style="flex:1">
+                            <label>Cible x<sub>raff</sub> :</label>
+                            <input type="number" step="0.01" name="ext_xn" value="0.02">
+                        </div>
+                        <div style="flex:1">
+                            <label>y<sub>solvant,in</sub> :</label>
+                            <input type="number" step="0.01" name="ext_ys" value="0.0">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if 'absorption' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">🫧 Absorption</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Débit Gaz G (mol/h):</label>
+                            <input type="number" step="10" name="abs_flow_g" value="1000">
+                        </div>
+                        <div style="flex:1">
+                            <label>Débit Liquide L (mol/h):</label>
+                            <input type="number" step="10" name="abs_flow_l" value="1500">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>y<sub>in</sub> (Gaz entrant) :</label>
+                            <input type="number" step="0.01" name="abs_y_in" value="0.05">
+                        </div>
+                        <div style="flex:1">
+                            <label>y<sub>out</sub> (Gaz cible) :</label>
+                            <input type="number" step="0.001" name="abs_y_out" value="0.005">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px;">
+                        <div style="flex:1">
+                            <label>x<sub>in</sub> (Liquide entrant) :</label>
+                            <input type="number" step="0.001" name="abs_x_in" value="0.0">
+                        </div>
+                        <div style="flex:1">
+                            <label>HEPT (m) :</label>
+                            <input type="number" step="0.1" name="abs_hetp" value="0.5">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if 'heat_exchanger' in selected_processes %}
+                <div class="config-section-card">
+                    <h3 style="color: var(--accent); margin-bottom: 1rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 0.5rem;">🌡️ Échangeur de Chaleur</h3>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>T° in Chaud (°C):</label>
+                            <input type="number" step="1" name="t_in_hot" value="150">
+                        </div>
+                        <div style="flex:1">
+                            <label>T° out Chaud (°C):</label>
+                            <input type="number" step="1" name="t_out_hot" value="80">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>T° in Froid (°C):</label>
+                            <input type="number" step="1" name="t_in_cold" value="20">
+                        </div>
+                        <div style="flex:1">
+                            <label>T° out Froid (°C):</label>
+                            <input type="number" step="1" name="t_out_cold" value="90">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <div style="flex:1">
+                            <label>Débit Chaud (kg/h):</label>
+                            <input type="number" step="10" name="hex_flow_rate" value="1000">
+                        </div>
+                        <div style="flex:1">
+                            <label>Capacité thermique Cp:</label>
+                            <input type="number" step="0.1" name="hex_cp" value="2.0">
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+
+            <button type="submit" class="btn-primary" style="width: 100%; font-size: 1.1rem; box-shadow: 0 4px 15px rgba(59, 130, 246, 0.4);">
+                Simuler le Procédé
+            </button>
+        </form>
+    </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    document.getElementById('temperature').addEventListener('input', e => document.getElementById('temp-val').innerText = e.target.value);
+    document.getElementById('pressure').addEventListener('input', e => document.getElementById('pres-val').innerText = e.target.value);
+
+    // Component fraction logic
+    const x1Input = document.getElementById('x1_frac');
+    const x2Input = document.getElementById('x2_frac');
+    const x1Val = document.getElementById('x1-val');
+    const x2Val = document.getElementById('x2-val');
+    const x3Val = document.getElementById('x3-val');
+
+    function updateFractions(e) {
+        let v1 = parseFloat(x1Input.value);
+        let v2 = parseFloat(x2Input.value);
+        
+        if (document.getElementById('comp3').value) {
+            if (v1 + v2 > 0.99) {
+                if (e && e.target === x1Input) {
+                    v2 = Math.max(0.01, 0.99 - v1);
+                    x2Input.value = v2.toFixed(2);
+                } else if (e && e.target === x2Input) {
+                    v1 = Math.max(0.01, 0.99 - v2);
+                    x1Input.value = v1.toFixed(2);
+                }
+            }
+            let v3 = 1.0 - v1 - v2;
+            if (x3Val) x3Val.innerText = Math.max(0, v3).toFixed(2);
+        } else {
+            v2 = 1.0 - v1;
+        }
+        x1Val.innerText = v1.toFixed(2);
+        x2Val.innerText = v2.toFixed(2);
+    }
+
+    x1Input.addEventListener('input', updateFractions);
+    x2Input.addEventListener('input', updateFractions);
+
+    function toggleX2() {
+        if(document.getElementById('comp3').value) {
+            document.getElementById('x2_group').style.display = 'block';
+            document.getElementById('btn_suggest').style.display = 'inline-block';
+        } else {
+            document.getElementById('x2_group').style.display = 'none';
+        }
+        updateFractions();
+    }
+    document.getElementById('comp3').addEventListener('change', toggleX2);
+
+    async function suggestSolvent() {
+        const c1 = document.getElementById('comp1').value;
+        const c2 = document.getElementById('comp2').value;
+        const btn = document.getElementById('btn_suggest');
+        
+        btn.innerText = "Calcul...";
+        try {
+            const res = await fetch('/api/suggest_solvent', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({comp1_id: c1, comp2_id: c2})
+            });
+            const data = await res.json();
+            if (data.suggestions && data.suggestions.length > 0) {
+                const s = data.suggestions[0];
+                document.getElementById('comp3').value = s.id;
+                toggleX2();
+                alert(`Solvant suggéré : ${s.name}\n\nPourquoi ce choix ?\n${s.reason}`);
+            } else {
+                alert("Aucun solvant idéal trouvé dans la base.");
+            }
+        } catch (e) {
+            alert("Erreur lors de la suggestion.");
+        } finally {
+            btn.innerText = "Suggérer";
+        }
+    }
+    
+    // Call once on load
+    toggleX2();
+</script>
+
+{% if sim %}
+<script>
+    document.addEventListener("DOMContentLoaded", function() {
+        document.getElementById('process_type').value = "{{ sim.process_type }}";
+        
+        function setSelectByText(selectId, text) {
+            const select = document.getElementById(selectId);
+            if (!select) return;
+            for(let i=0; i<select.options.length; i++) {
+                if(select.options[i].text === text) {
+                    select.selectedIndex = i;
+                    break;
+                }
+            }
+        }
+        setSelectByText('comp1', "{{ sim.comp1_name }}");
+        setSelectByText('comp2', "{{ sim.comp2_name }}");
+        {% if sim.comp3_name %}
+        setSelectByText('comp3', "{{ sim.comp3_name }}");
+        {% endif %}
+        
+        document.getElementById('temperature').value = "{{ sim.temperature }}";
+        document.getElementById('temp-val').innerText = "{{ sim.temperature }}";
+        
+        document.getElementById('pressure').value = "{{ sim.pressure }}";
+        document.getElementById('pres-val').innerText = "{{ sim.pressure }}";
+        
+        document.getElementById('x1_frac').value = "{{ sim.x1 }}";
+        
+        updateFractions();
+        toggleX2();
+    });
+</script>
+{% endif %}
+
+{% endblock %}

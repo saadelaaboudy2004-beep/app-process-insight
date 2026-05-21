@@ -1,0 +1,1026 @@
+{% extends 'base.html' %}
+{% block content %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
+
+<style>
+    /* CSS Tabs System */
+    .tabs { display: flex; gap: 1rem; margin-bottom: 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px; }
+    .tab-btn { background: transparent; color: #94a3b8; border: none; padding: 0.5rem 1rem; font-size: 1rem; font-family: 'Outfit'; cursor: pointer; transition: 0.3s; }
+    .tab-btn:hover { color: #fff; }
+    .tab-btn.active { color: #3b82f6; border-bottom: 2px solid #3b82f6; font-weight: bold; }
+    .tab-content {
+        display: none;
+        animation: fadeIn 0.3s ease;
+    }
+    .hover-bg:hover { background: rgba(255,255,255,0.1) !important; }
+    .tab-content.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    
+    .chart-box { background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 1rem; flex: 1; min-width: 300px; height: 300px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+    
+    /* Animation Keyframes */
+    @keyframes spin { 100% { transform: rotate(360deg); } }
+    @keyframes flow-down { 0% { transform: translateY(-10px); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateY(30px); opacity: 0; } }
+    @keyframes flow-up { 0% { transform: translateY(10px); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateY(-30px); opacity: 0; } }
+    @keyframes pump-flow { 0% { transform: translateX(0); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateX(80px); opacity: 0; } }
+    @keyframes dash-flow { to { stroke-dashoffset: -15; } }
+    @keyframes hex-flow-hot { 0% { stroke-dashoffset: 200; stroke: #ef4444; } 100% { stroke-dashoffset: 0; stroke: #f59e0b; } }
+    @keyframes hex-flow-cold { 0% { stroke-dashoffset: 200; stroke: #3b82f6; } 100% { stroke-dashoffset: 0; stroke: #10b981; } }
+</style>
+
+<div class="app-container" style="height: auto; padding: 0;">
+    
+    <aside class="sidebar glass-panel" id="export-source">
+        <a href="{{ url_for('config_page') }}" style="display: inline-block; margin-bottom: 1rem; color: #94a3b8; text-decoration: none; font-size: 0.9rem; transition: color 0.3s;" onmouseover="this.style.color='#fff'" onmouseout="this.style.color='#94a3b8'">
+            ⬅️ Retour à la configuration
+        </a>
+        <h3 style="color:var(--primary); font-family:var(--font-heading)">Diagnostic {{ results.process_types|join(', ')|upper }}</h3>
+        
+        <div id="insights-container" style="margin-bottom: 1.5rem;">
+            {% for insight in results.insights %}
+            <div class="insight-card {{ insight.type }}" style="background: rgba(255,255,255,0.05); padding: 1rem; border-radius: 8px; border-left: 4px solid var(--accent); margin-bottom: 0.5rem;">
+                <strong>{% if insight.type == 'warning' %}⚠️{% elif insight.type == 'success' %}✅{% else %}💡{% endif %}</strong>
+                {{ insight.message }}
+            </div>
+            {% endfor %}
+        </div>
+
+
+        <div class="results glass-panel">
+            <h3>Calculs Thermodynamiques Fondamentaux</h3>
+            <p>Modèle / EOS : <span class="model-badge">{{ results.model_used }}</span></p>
+            {% if results.model_explanation %}
+            <p style="font-size: 0.75rem; color: #94a3b8; font-style: italic; margin-top: 4px;">{{ results.model_explanation }}</p>
+            {% endif %}
+            <div style="margin-top:10px; font-size: 0.9rem; color: #cbd5e1;">
+                <p>Pression Système : {{ "%.2f"|format(results.data.equilibrium.P_sys if results.data.equilibrium else results.data.P_bubble) }} kPa</p>
+                <p>Température Bulle / Rosée : {{ "%.1f"|format(results.data.T_bubble) }}°C / {{ "%.1f"|format(results.data.T_dew) }}°C</p>
+                <p>Pression Bulle / Rosée : {{ "%.1f"|format(results.data.P_bubble) }} kPa / {{ "%.1f"|format(results.data.P_dew) }} kPa</p>
+                <hr style="border-color: rgba(255,255,255,0.1); margin: 10px 0;">
+                <p>Constante K1 (y1/x1) : {{ "%.2f"|format(results.data.K1) }}</p>
+                <p>Constante K2 (y2/x2) : {{ "%.2f"|format(results.data.K2) }}</p>
+                <p>Facteur Compressibilité Z : {{ "%.3f"|format(results.data.Z_factor) }}</p>
+                <p>Activité (&gamma;1) : {{ "%.3f"|format(results.data.gamma1) }}</p>
+            </div>
+        </div>
+
+        <!-- Auto-save notification -->
+        <div style="margin-top: 1rem; text-align: center; font-size: 0.8rem; color: #10b981; background: rgba(16, 185, 129, 0.1); padding: 8px; border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.2);">
+            ✅ Simulation enregistrée automatiquement dans votre historique.
+        </div>
+    </aside>
+
+    <main class="main-content" id="export-source-main">
+        <section class="glass-panel" style="padding: 2rem;">
+            
+            <div class="tabs">
+                <button class="tab-btn active" onclick="openTab(event, 'tab-physique')">Physique & Molécule</button>
+                <button class="tab-btn" onclick="openTab(event, 'tab-eq')">Courbes d'Équilibre (2)</button>
+                <button class="tab-btn" onclick="openTab(event, 'tab-sens')">Sensibilité & Optimisation (1)</button>
+                {% if 'distillation' in results.process_types %}
+                <button class="tab-btn" onclick="openTab(event, 'tab-mccabe')">McCabe-Thiele</button>
+                {% endif %}
+                {% if 'extraction' in results.process_types %}
+                <button class="tab-btn" onclick="openTab(event, 'tab-ternary')">Diagramme Ternaire</button>
+                <button class="tab-btn" onclick="openTab(event, 'tab-mccabe-lle')">McCabe-Thiele LLE</button>
+                {% endif %}
+                {% if 'absorption' in results.process_types %}
+                <button class="tab-btn" onclick="openTab(event, 'tab-absorption')">Absorption (Kremser)</button>
+                {% endif %}
+                {% if ('pump' in results.process_types) or ('compressor' in results.process_types) or ('heat_exchanger' in results.process_types) or ('flash' in results.process_types) %}
+                <button class="tab-btn" onclick="openTab(event, 'tab-ops')">Résultats Opérationnels</button>
+                {% endif %}
+            </div>
+
+            <!-- TAB 1 : MOLÉCULE (Physique) -->
+            <div id="tab-physique" class="tab-content active">
+                <h2 style="color:var(--text-main); text-align:center;">Simulation du Procédé (Temps Réel)</h2>
+                
+                <div style="display: flex; justify-content: center; margin-top: 2rem; position: relative; min-height: 450px;">
+                    
+                    {% set volatil = results.components[0] %}
+                    {% set lourd = results.components[1] %}
+                    {% if results.data and results.data.alpha < 1 %}
+                        {% set volatil = results.components[1] %}
+                        {% set lourd = results.components[0] %}
+                    {% endif %}
+                    {% set mixture_str = results.components | join(' + ') %}
+
+                    {% if 'distillation' in results.process_types %}
+                    <!-- ANIMATION DISTILLATION (McCabe-Thiele Intégré) -->
+                    <div style="position: relative; width: 500px; height: 450px;">
+                        <!-- Condenser -->
+                        <div style="position: absolute; top: -10px; left: 150px; width: 100px; height: 45px; display: flex; align-items: center; justify-content: center; flex-direction: column; z-index: 10;">
+                            <svg width="60" height="24" viewBox="0 0 60 24" style="overflow:visible; filter: drop-shadow(0 0 5px rgba(59,130,246,0.5));">
+                                <rect x="5" y="2" width="50" height="20" rx="10" fill="rgba(59, 130, 246, 0.2)" stroke="#3b82f6" stroke-width="2"/>
+                                <path d="M 15 -5 L 15 2 M 45 22 L 45 29" stroke="#93c5fd" stroke-width="2"/>
+                                <path d="M 5 12 L 55 12" stroke="#3b82f6" stroke-width="2"/>
+                            </svg>
+                            <span style="color:#60a5fa; font-size: 0.65rem; font-weight:bold; letter-spacing:1px; margin-top:4px;">CONDENSEUR</span>
+                        </div>
+                        <!-- Reflux / Distillate -->
+                        <svg style="position: absolute; top: 5px; left: 250px; width: 250px; height: 50px; overflow: visible;">
+                            <path d="M 0 12 L 80 12" stroke="#10b981" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="90" y="10" fill="#10b981" font-size="12" font-weight="bold">Distillat (D)</text>
+                            <text x="90" y="24" fill="#a7f3d0" font-size="10">~ {{ volatil }} (Volatil)</text>
+                        </svg>
+                        
+                        <!-- Column -->
+                        <div class="column-graphic" style="position: absolute; top: 35px; left: 170px; width: 60px; height: 360px; border-radius: 5px; box-shadow: inset 0 0 20px rgba(0,0,0,0.5); display: flex; flex-direction: column;">
+                            {% set feed_stage = 5 %}
+                            {% set n_stages = 10 %}
+                            {% if results.op_results and results.op_results.distillation %}
+                                {% set feed_stage = results.op_results.distillation.feed_stage %}
+                                {% set n_stages = results.op_results.distillation.n_stages %}
+                            {% endif %}
+                            
+                            {% if n_stages < 1 %}{% set n_stages = 1 %}{% endif %}
+                            {% if n_stages > 100 %}{% set n_stages = 100 %}{% endif %}
+                            
+                            {% for s in range(1, n_stages + 1) %}
+                                <div style="position:relative; flex: 1; width:100%; border-bottom: 1px solid rgba(255,255,255,0.1);">
+                                    <!-- Vapor ascending (red/orange) -->
+                                    <div style="position:absolute; left: 15px; top: 50%; width:4px; height:4px; background:#f87171; border-radius:50%; animation: flow-up 1s infinite linear; animation-delay: {{ loop.index * 0.05 }}s;"></div>
+                                    <!-- Liquid descending (blue) -->
+                                    <div style="position:absolute; right: 15px; top: 50%; width:4px; height:4px; background:#60a5fa; border-radius:50%; animation: flow-down 1s infinite linear; animation-delay: {{ loop.index * 0.05 }}s;"></div>
+                                    
+                                    <!-- Feed inlet indicator -->
+                                    {% if s == feed_stage %}
+                                    <div style="position: absolute; left: -100px; top: 50%; transform: translateY(-50%); width: 100px; height: 3px; background: linear-gradient(90deg, transparent, #f59e0b);"></div>
+                                    <div style="position: absolute; left: -140px; top: 50%; transform: translateY(-50%); color: #f59e0b; font-weight: bold; text-shadow: 0 0 5px #f59e0b; font-size: 0.85rem;">▶ ALIM (F)</div>
+                                    <div style="position: absolute; left: 75px; top: 50%; transform: translateY(-50%); color: #e2e8f0; font-size: 0.75rem; white-space: nowrap; background: rgba(0,0,0,0.5); padding: 2px 5px; border-radius: 4px;">Étage {{ s }} / {{ n_stages }}</div>
+                                    {% endif %}
+                                </div>
+                            {% endfor %}
+                        </div>
+
+                        <!-- Reboiler -->
+                        <div style="position: absolute; bottom: 5px; left: 150px; width: 100px; height: 45px; display: flex; align-items: center; justify-content: center; flex-direction: column; z-index: 10;">
+                            <span style="color:#f87171; font-size: 0.65rem; font-weight:bold; letter-spacing:1px; margin-bottom:4px;">REBOUILLEUR</span>
+                            <svg width="60" height="26" viewBox="0 0 60 26" style="overflow:visible; filter: drop-shadow(0 0 5px rgba(239,68,68,0.5));">
+                                <path d="M 15 3 L 35 3 A 10 10 0 0 1 35 23 L 15 23 Z" fill="rgba(239, 68, 68, 0.2)" stroke="#ef4444" stroke-width="2"/>
+                                <path d="M 0 8 L 25 8 C 32 8 32 18 25 18 L 0 18" fill="none" stroke="#fca5a5" stroke-width="2"/>
+                            </svg>
+                        </div>
+                        <!-- Bottoms -->
+                        <svg style="position: absolute; bottom: 25px; left: 250px; width: 250px; height: 50px; overflow: visible;">
+                            <path d="M 0 12 L 80 12" stroke="#f59e0b" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="90" y="10" fill="#f59e0b" font-size="12" font-weight="bold">Résidu (B)</text>
+                            <text x="90" y="24" fill="#fcd34d" font-size="10">~ {{ lourd }} (Lourd)</text>
+                        </svg>
+                    </div>
+
+                    {% endif %}
+                    {% if 'pump' in results.process_types %}
+                    <!-- ANIMATION POMPE CENTRIFUGE -->
+                    <div style="position:relative; width:450px; height:300px; margin-top:50px;">
+                        <!-- Aspiration -->
+                        <div style="position:absolute; top:135px; left:0; width:120px; height:30px; background:rgba(59,130,246,0.2); border:2px solid #3b82f6;">
+                            <div style="width:10px; height:10px; background:#60a5fa; border-radius:50%; margin-top:10px; animation: pump-flow 1s infinite linear;"></div>
+                        </div>
+                        <div style="position:absolute; top:90px; left:0; color:#60a5fa; font-size:0.85rem;">
+                            Entrée (Basse Pression)<br>
+                            <span style="color:#e2e8f0;">{{ mixture_str }} (Liq)</span>
+                        </div>
+                        
+                        <!-- Volute Pompe -->
+                        <div style="position:absolute; top:75px; left:120px; width:150px; height:150px; background:radial-gradient(circle, #334155, #0f172a); border-radius:50%; border:4px solid #64748b; display:flex; align-items:center; justify-content:center; box-shadow: 0 0 30px rgba(59,130,246,0.3);">
+                            <!-- Hélice / Impeller animée -->
+                            <svg width="100" height="100" viewBox="0 0 100 100" style="animation: spin 0.5s infinite linear;">
+                                <circle cx="50" cy="50" r="10" fill="#94a3b8"/>
+                                <path d="M50 50 Q 80 20 90 50 Q 80 80 50 50" fill="#cbd5e1" opacity="0.8"/>
+                                <path d="M50 50 Q 20 80 10 50 Q 20 20 50 50" fill="#cbd5e1" opacity="0.8"/>
+                                <path d="M50 50 Q 80 80 50 90 Q 20 80 50 50" fill="#cbd5e1" opacity="0.8"/>
+                                <path d="M50 50 Q 20 20 50 10 Q 80 20 50 50" fill="#cbd5e1" opacity="0.8"/>
+                            </svg>
+                        </div>
+                        
+                        <!-- Refoulement -->
+                        <div style="position:absolute; top:0; left:180px; width:30px; height:75px; background:rgba(37,99,235,0.5); border:2px solid #2563eb;">
+                            <div style="width:10px; height:10px; background:#bfdbfe; border-radius:50%; margin-left:10px; animation: flow-up 0.5s infinite linear;"></div>
+                        </div>
+                        <div style="position:absolute; top:-40px; left:160px; color:#bfdbfe; font-size:0.85rem; width: 150px;">
+                            Sortie (Haute Pression)<br>
+                            <span style="color:#e2e8f0;">{{ mixture_str }} (Liq)</span>
+                        </div>
+                    </div>
+
+                    {% endif %}
+                    {% if 'compressor' in results.process_types %}
+                    <!-- ANIMATION COMPRESSEUR -->
+                    <div style="position:relative; width:450px; height:300px; margin-top:50px;">
+                        <!-- Aspiration Gaz -->
+                        <div style="position:absolute; top:135px; left:0; width:100px; height:30px; background:rgba(16,185,129,0.1); border:2px dashed #10b981;">
+                            <div style="width:8px; height:8px; background:#34d399; border-radius:50%; margin-top:10px; animation: pump-flow 0.8s infinite linear;"></div>
+                        </div>
+                        <div style="position:absolute; top:90px; left:0; color:#34d399; font-size:0.85rem; width: 120px;">
+                            Aspiration Gaz<br>
+                            <span style="color:#e2e8f0;">{{ mixture_str }}</span>
+                        </div>
+                        
+                        <!-- Corps Compresseur -->
+                        <svg width="200" height="150" style="position:absolute; top:75px; left:100px;">
+                            <polygon points="0,30 200,60 200,90 0,120" fill="rgba(245,158,11,0.2)" stroke="#f59e0b" stroke-width="3"/>
+                            <!-- Pistons internes rotatifs simulés -->
+                            <circle cx="100" cy="75" r="30" fill="none" stroke="#fcd34d" stroke-width="4" stroke-dasharray="20,10" style="animation: spin 1s infinite linear;"/>
+                            <circle cx="100" cy="75" r="15" fill="none" stroke="#f87171" stroke-width="4" stroke-dasharray="10,5" style="animation: spin 0.5s infinite reverse linear;"/>
+                        </svg>
+
+                        <!-- Refoulement Gaz Chaud/Compressé -->
+                        <div style="position:absolute; top:135px; left:300px; width:100px; height:30px; background:rgba(239,68,68,0.3); border:2px solid #ef4444;">
+                            <div style="width:12px; height:12px; background:#fca5a5; border-radius:50%; margin-top:9px; animation: pump-flow 0.4s infinite linear;"></div>
+                        </div>
+                        <div style="position:absolute; top:170px; left:300px; color:#fca5a5; font-size:0.85rem; width: 150px;">
+                            Refoulement (Chaud)<br>
+                            <span style="color:#e2e8f0;">{{ mixture_str }}</span>
+                        </div>
+                    </div>
+
+                    {% endif %}
+                    {% if 'heat_exchanger' in results.process_types %}
+                    <!-- ANIMATION ECHANGEUR (SHELL & TUBE) -->
+                    <div style="position:relative; width:500px; height:300px; margin-top:50px;">
+                        <!-- Calandre (Shell) -->
+                        <div style="position:absolute; top:80px; left:50px; width:400px; height:140px; background:rgba(255,255,255,0.02); border:4px solid #64748b; border-radius: 20px;"></div>
+                        
+                        <!-- Flux Chaud (Tubes) -->
+                        <svg width="500" height="300" style="position:absolute; top:0; left:0;">
+                            <!-- Tube path -->
+                            <path d="M 0 120 L 450 120 C 470 120 470 140 450 140 L 50 140 C 30 140 30 160 50 160 L 450 160 C 470 160 470 180 450 180 L 0 180" fill="none" stroke="#ef4444" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" style="animation: hex-flow-hot 4s infinite alternate ease-in-out; stroke-dasharray: 50, 10; opacity: 0.8;"></path>
+                            <!-- Indications -->
+                            <text x="10" y="110" fill="#fca5a5" font-size="12">Entrée: {{ mixture_str }}</text>
+                            <text x="10" y="200" fill="#fca5a5" font-size="12">Sortie: {{ mixture_str }}</text>
+                        </svg>
+
+                        <!-- Flux Froid (Calandre) -->
+                        <svg width="500" height="300" style="position:absolute; top:0; left:0;">
+                            <!-- Cold flow arrows -->
+                            <path d="M 400 40 L 400 100" stroke="#3b82f6" stroke-width="15" opacity="0.6" style="animation: flow-down 2s infinite;"></path>
+                            <path d="M 100 200 L 100 260" stroke="#3b82f6" stroke-width="15" opacity="0.6" style="animation: flow-down 2s infinite;"></path>
+                            <text x="320" y="30" fill="#93c5fd" font-size="12">Fluide utilité (Entrée)</text>
+                            <text x="20" y="280" fill="#93c5fd" font-size="12">Fluide utilité (Sortie)</text>
+                        </svg>
+                    </div>
+
+                    {% endif %}
+                    {% if 'flash' in results.process_types %}
+                    <!-- ANIMATION BALLON FLASH -->
+                    <div style="position: relative; width: 400px; height: 350px; margin-top: 50px;">
+                        <!-- Alimentation -->
+                        <div style="position: absolute; top: 150px; left: 0; width: 100px; height: 3px; background: linear-gradient(90deg, transparent, #f59e0b);"></div>
+                        <div style="position: absolute; top: 120px; left: 0; color: #f59e0b; font-size: 0.85rem; font-weight: bold;">
+                            Alimentation (F)<br>
+                            <span style="color:#e2e8f0; font-weight:normal;">{{ mixture_str }}</span>
+                        </div>
+                        
+                        <!-- Ballon -->
+                        <div style="position: absolute; top: 50px; left: 100px; width: 120px; height: 200px; border: 4px solid #64748b; border-radius: 60px; background: rgba(0,0,0,0.3); overflow: hidden; box-shadow: inset 0 0 20px rgba(0,0,0,0.5);">
+                            <!-- Vapor space -->
+                            <div style="position: absolute; top: 0; left: 0; width: 100%; height: 60%; background: rgba(255,255,255,0.05);">
+                                <div style="position:absolute; left: 40px; top: 60px; width:6px; height:6px; background:#f87171; border-radius:50%; animation: flow-up 1.5s infinite linear;"></div>
+                                <div style="position:absolute; left: 70px; top: 80px; width:6px; height:6px; background:#f87171; border-radius:50%; animation: flow-up 1.5s infinite linear; animation-delay: 0.5s;"></div>
+                            </div>
+                            <!-- Liquid space -->
+                            <div style="position: absolute; bottom: 0; left: 0; width: 100%; height: 40%; background: rgba(59,130,246,0.3);">
+                                <div style="position:absolute; left: 50px; top: 20px; width:8px; height:8px; background:#60a5fa; border-radius:50%; animation: flow-down 1.5s infinite linear;"></div>
+                            </div>
+                        </div>
+
+                        <!-- Vapeur Sortante -->
+                        <svg style="position: absolute; top: -10px; left: 150px; width: 250px; height: 60px; overflow: visible;">
+                            <path d="M 10 60 L 10 30 L 150 30" stroke="#10b981" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="160" y="28" fill="#10b981" font-size="12" font-weight="bold">Vapeur (V)</text>
+                            <text x="160" y="42" fill="#a7f3d0" font-size="10">~ {{ volatil }} (Volatil)</text>
+                        </svg>
+
+                        <!-- Liquide Sortant -->
+                        <svg style="position: absolute; bottom: 20px; left: 150px; width: 250px; height: 80px; overflow: visible;">
+                            <path d="M 10 0 L 10 50 L 150 50" stroke="#f59e0b" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="160" y="48" fill="#f59e0b" font-size="12" font-weight="bold">Liquide (L)</text>
+                            <text x="160" y="62" fill="#fcd34d" font-size="10">~ {{ lourd }} (Lourd)</text>
+                        </svg>
+                    </div>
+
+                    {% endif %}
+                    {% if ('absorption' in results.process_types) or ('extraction' in results.process_types) %}
+                    <!-- ANIMATION ABSORPTION / EXTRACTION -->
+                    <div style="position: relative; width: 450px; height: 400px; margin-top: 20px;">
+                        <!-- Column -->
+                        <div style="position: absolute; top: 30px; left: 150px; width: 80px; height: 340px; border-radius: 5px; border: 3px solid #64748b; background: rgba(59, 130, 246, 0.1); box-shadow: inset 0 0 20px rgba(0,0,0,0.5); display: flex; flex-direction: column;">
+                            {% for s in range(1, 9) %}
+                                <div style="position:relative; flex: 1; width:100%; border-bottom: 2px dashed rgba(255,255,255,0.2);">
+                                    <div style="position:absolute; left: 20px; top: 50%; width:6px; height:6px; background:#f87171; border-radius:50%; animation: flow-up 1s infinite linear; animation-delay: {{ loop.index * 0.1 }}s;"></div>
+                                    <div style="position:absolute; right: 20px; top: 50%; width:6px; height:6px; background:#60a5fa; border-radius:50%; animation: flow-down 1s infinite linear; animation-delay: {{ loop.index * 0.1 }}s;"></div>
+                                </div>
+                            {% endfor %}
+                        </div>
+
+                        <!-- Top In / Out -->
+                        <svg style="position: absolute; top: 0; left: 0; width: 450px; height: 60px; overflow: visible;">
+                            <path d="M 50 15 L 170 15 L 170 30" stroke="#60a5fa" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="50" y="10" fill="#60a5fa" font-size="12">Solvant Entrant</text>
+                            
+                            <path d="M 210 30 L 210 15 L 350 15" stroke="#f87171" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="250" y="10" fill="#f87171" font-size="12">Phase Légère Sortante</text>
+                            <text x="250" y="25" fill="#fca5a5" font-size="10">~ {{ volatil }}</text>
+                        </svg>
+
+                        <!-- Bottom In / Out -->
+                        <svg style="position: absolute; bottom: -10px; left: 0; width: 450px; height: 60px; overflow: visible;">
+                            <path d="M 50 45 L 170 45 L 170 30" stroke="#f87171" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="50" y="60" fill="#f87171" font-size="12">Charge Entrante ({{ mixture_str }})</text>
+                            
+                            <path d="M 210 30 L 210 45 L 350 45" stroke="#60a5fa" stroke-width="3" fill="none" stroke-dasharray="10,5" style="animation: dash-flow 0.5s infinite linear;"></path>
+                            <text x="250" y="60" fill="#60a5fa" font-size="12">Phase Lourde Sortante</text>
+                            <text x="250" y="75" fill="#93c5fd" font-size="10">~ {{ lourd }}</text>
+                        </svg>
+                    </div>
+                    {% endif %}
+                    
+                </div>
+            </div>
+
+            <!-- TAB 2 : EQUILIBRES (x-y, T-x-y) -->
+            <div id="tab-eq" class="tab-content">
+                <div class="grid-2">
+                    <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                        <div class="chart-box" style="height: 300px;"><canvas id="chartXY"></canvas></div>
+                        <p style="font-size: 0.8rem; color: #94a3b8; line-height: 1.4; padding: 0.5rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                            <strong>Diagramme x-y :</strong> Représente la fraction en phase vapeur (y) en fonction de la phase liquide (x) pour le composé volatil. L'écart avec la diagonale y=x mesure la facilité de séparation : plus l'écart est grand, plus la distillation est facile.
+                        </p>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                        <div class="chart-box" style="height: 300px;"><canvas id="chartTXY"></canvas></div>
+                        <p style="font-size: 0.8rem; color: #94a3b8; line-height: 1.4; padding: 0.5rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                            <strong>Diagramme T-x-y :</strong> Montre les courbes de bulle (température d'ébullition du liquide) et de rosée (température de condensation de la vapeur) à pression constante. La zone entre les deux courbes représente l'état diphasique liquide-vapeur.
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 4 : SENSIBILITE -->
+            <div id="tab-sens" class="tab-content">
+                <div style="max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 0.5rem;">
+                    <div class="chart-box" style="height: 350px;"><canvas id="chartEffectP"></canvas></div>
+                    <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.4; padding: 0.75rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                        <strong>Influence de la Pression (Idéalité) :</strong> Représente l'évolution du facteur de compressibilité (Z) en fonction de la pression du système. Un facteur Z proche de 1 indique un comportement idéal de gaz parfait. Toute déviation montre l'impact des interactions moléculaires à haute pression, modélisées par l'EOS choisie.
+                    </p>
+                </div>
+            </div>
+            
+            {% if 'distillation' in results.process_types %}
+            <!-- TAB MCCABE -->
+            <div id="tab-mccabe" class="tab-content">
+                <div class="results glass-panel" style="margin-top: 1rem; margin-bottom: 1rem;">
+                    <h4 style="color: var(--primary);">Résultats (Distillation)</h4>
+                    <p>Nombre d'étages théoriques : <strong>{{ results.op_results.distillation.n_stages }}</strong></p>
+                    <p>Étage d'alimentation : <strong>{{ results.op_results.distillation.feed_stage }}</strong></p>
+                    <hr style="border-color: rgba(255,255,255,0.1); margin: 10px 0;">
+                    <h5 style="color: var(--accent);">Bilan Matière</h5>
+                    <div style="display:flex; justify-content:space-around; text-align:center;">
+                        <div>Charge (F)<br><strong style="font-size:1.2rem; color:#60a5fa;">{{ "%.1f"|format(results.op_results.distillation.flows.F) }}</strong> kmol/h</div>
+                        <div>Distillat (D)<br><strong style="font-size:1.2rem; color:#f87171;">{{ "%.1f"|format(results.op_results.distillation.flows.D) }}</strong> kmol/h</div>
+                        <div>Résidu (W)<br><strong style="font-size:1.2rem; color:#f59e0b;">{{ "%.1f"|format(results.op_results.distillation.flows.W) }}</strong> kmol/h</div>
+                    </div>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <div class="chart-box" style="height: 500px;"><canvas id="chartMcCabe"></canvas></div>
+                    <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.4; padding: 0.75rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                        <strong>Méthode de McCabe-Thiele :</strong> Tracé géométrique en escalier déterminant le nombre d'étages d'équilibre théoriques requis. Il s'appuie sur l'intersection des droites opératoires de rectification (zone supérieure) et d'épuisement (zone inférieure) avec la droite d'alimentation (q-line) sur le diagramme d'équilibre liquide-vapeur.
+                    </p>
+                </div>
+            </div>
+            {% endif %}
+            {% if 'absorption' in results.process_types %}
+            <!-- TAB ABSORPTION -->
+            <div id="tab-absorption" class="tab-content">
+                <div class="results glass-panel" style="margin-top: 1rem; margin-bottom: 1rem;">
+                    <h4 style="color: var(--primary);">Résultats Graphiques (Méthode de Kremser)</h4>
+                    <p>Nombre d'étages théoriques : <strong>{{ "%.2f"|format(results.op_results.absorption.n_stages) }}</strong></p>
+                    <p>Facteur d'absorption (A) : <strong>{{ "%.2f"|format(results.op_results.absorption.A) }}</strong></p>
+                    <p>Débit liquide minimum (L<sub>min</sub>) : <strong>{{ "%.1f"|format(results.op_results.absorption.L_min) }}</strong> mol/h</p>
+                    <p>Fraction finale dans le solvant (x<sub>out</sub>) : <strong>{{ "%.4f"|format(results.op_results.absorption.x_out) }}</strong></p>
+                    {% if results.op_results.absorption.n_stages != 999 %}
+                    <hr style="border-color: rgba(255,255,255,0.1); margin: 10px 0;">
+                    <p style="color: #cbd5e1;">Colonne à garnissage :</p>
+                    <p>HETP utilisé : <strong>{{ "%.2f"|format(results.op_results.absorption.hetp) }}</strong> m</p>
+                    <p>Hauteur totale du garnissage (Z) : <strong style="color:#ef4444; font-size:1.1rem;">{{ "%.2f"|format(results.op_results.absorption.Z) }}</strong> m</p>
+                    {% endif %}
+                </div>
+                
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <h4 style="margin:0; color: var(--text-main);">Construction en escalier (McCabe-Thiele pour Absorption)</h4>
+                    <button onclick="if(typeof startAbsorptionAnimation === 'function') startAbsorptionAnimation();" class="btn-primary" style="padding: 5px 15px; font-size: 0.8rem; border-radius: 20px; background: var(--accent);">▶ Animer le Tracé</button>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <div class="chart-box" style="height: 500px; background: rgba(0,0,0,0.2); border-radius: 8px;">
+                        <div id="plotly-absorption" style="height: 100%;"></div>
+                    </div>
+                    <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.4; padding: 0.75rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                        <strong>Construction pour l'Absorption :</strong> Illustration graphique des étages théoriques dans la colonne d'absorption par la méthode de Kremser/McCabe-Thiele. Les échelons sont construits entre la droite opératoire (bilan de matière) et la courbe d'équilibre y = Kx pour suivre le transfert de matière du gaz vers le solvant liquide.
+                    </p>
+                </div>
+            </div>
+            {% endif %}
+            {% if 'extraction' in results.process_types %}
+            <!-- TAB TERNARY & ETAPES -->
+            <div id="tab-ternary" class="tab-content">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <h4 style="margin:0; color: var(--text-main);">Construction Graphique de Hunter-Nash</h4>
+                    <button onclick="if(typeof startTernaryAnimation === 'function') startTernaryAnimation();" class="btn-primary" style="padding: 5px 15px; font-size: 0.8rem; border-radius: 20px; background: var(--accent);">▶ Animer le Tracé</button>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <div id="plotly-ternary" style="height: 500px; background: rgba(0,0,0,0.2); border-radius: 8px;"></div>
+                    <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.4; padding: 0.75rem; background: rgba(255,255,255,0.02); border-radius: 6px; border-left: 3px solid var(--primary);">
+                        <strong>Tracé Ternaire (Hunter-Nash) :</strong> Diagramme triangulaire représentant l'équilibre liquide-liquide ternaire (Soluté, Solvant, Diluant). La courbe binodale délimite la zone de démixtion diphasique, et les segments de conjugaison (tie-lines) relient les compositions de la phase extrait et raffinat à chaque étage.
+                    </p>
+                </div>
+                
+                <div class="results glass-panel" style="margin-top: 1rem;">
+                    <h4 style="color: var(--primary);">Résultats Graphiques (Méthode de Hunter-Nash)</h4>
+                    <p>Nombre d'étages théoriques : <strong>{{ results.op_results.extraction.n_hn }}</strong></p>
+                    <p>Facteur d'extraction (E) : <strong>{{ results.op_results.extraction.E }}</strong></p>
+                    
+                    <hr style="border-color: rgba(255,255,255,0.1); margin: 10px 0;">
+                    <h5 style="color: var(--accent);">Bilan Matière Global</h5>
+                    <div style="display:flex; justify-content:space-around; text-align:center;">
+                        <div>Charge In (L)<br><strong style="font-size:1.1rem; color:#60a5fa;">{{ "%.1f"|format(results.op_results.extraction.flows.L) }}</strong> kg/h</div>
+                        <div>Solvant In (V)<br><strong style="font-size:1.1rem; color:#10b981;">{{ "%.1f"|format(results.op_results.extraction.flows.V) }}</strong> kg/h</div>
+                        <div>Extrait Out (E)<br><strong style="font-size:1.1rem; color:#f87171;">{{ "%.1f"|format(results.op_results.extraction.flows.E) }}</strong> kg/h</div>
+                        <div>Raffinat Out (R)<br><strong style="font-size:1.1rem; color:#f59e0b;">{{ "%.1f"|format(results.op_results.extraction.flows.R) }}</strong> kg/h</div>
+                    </div>
+
+                    <h4 style="color: var(--accent); margin-top: 1.5rem;">Propriétés par Étage (Fractions Massiques)</h4>
+                    <div style="overflow-x: auto;">
+                        <table style="width: 100%; border-collapse: collapse; text-align: center; margin-top: 10px; font-size: 0.9rem;">
+                            <thead>
+                                <tr style="background: rgba(255,255,255,0.1); border-bottom: 2px solid var(--accent);">
+                                    <th style="padding: 10px;">Étage</th>
+                                    <th style="padding: 10px; color: #f87171;">Extrait (Soluté)</th>
+                                    <th style="padding: 10px; color: #f87171;">Extrait (Solvant)</th>
+                                    <th style="padding: 10px; color: #60a5fa;">Raffinat (Soluté)</th>
+                                    <th style="padding: 10px; color: #60a5fa;">Raffinat (Diluant)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for stage in results.op_results.extraction.stage_data %}
+                                <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;" class="stage-row hover-bg" onclick='showStageVisualizer({{ loop.index }}, {{ stage | tojson | safe }}, {{ loop.length }})'>
+                                    <td style="padding: 8px; font-weight: bold;">{{ stage.stage }}</td>
+                                    <td style="padding: 8px;">{{ "%.3f"|format(stage.extract.solute) }}</td>
+                                    <td style="padding: 8px;">{{ "%.3f"|format(stage.extract.solvent) }}</td>
+                                    <td style="padding: 8px;">{{ "%.3f"|format(stage.raffinate.solute) }}</td>
+                                    <td style="padding: 8px;">{{ "%.3f"|format(stage.raffinate.diluent) }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                        <p style="font-size: 0.8rem; color: #94a3b8; margin-top: 5px;">* Cliquez sur une ligne pour visualiser physiquement l'étage.</p>
+                    </div>
+
+                    <!-- MIXER-SETTLER VISUALIZER -->
+                    <div id="stage-visualizer" style="display:none; margin-top:20px; padding:20px; background:rgba(0,0,0,0.3); border-radius:10px; border: 1px solid rgba(255,255,255,0.1);">
+                        <h4 style="color:var(--accent); text-align:center;">Visualisation Physique de l'Étage <span id="vis-stage-num"></span></h4>
+                        <div style="display:flex; justify-content:center; align-items:center; position:relative; height: 250px; margin-top: 20px;">
+                            <!-- Inputs -->
+                            <div style="position:absolute; left:0; top:20%; text-align:right; width: 120px;">
+                                <div style="color:#60a5fa; font-weight:bold; font-size:0.9rem;">Raffinat R<sub id="vis-r-in-num"></sub> ➔</div>
+                                <div style="font-size:0.75rem; color:#cbd5e1;" id="vis-r-in-val"></div>
+                            </div>
+                            <div style="position:absolute; right:0; bottom:20%; text-align:left; width: 120px;">
+                                <div style="color:#f87171; font-weight:bold; font-size:0.9rem;">🡄 Extrait E<sub id="vis-e-in-num"></sub></div>
+                                <div style="font-size:0.75rem; color:#cbd5e1;" id="vis-e-in-val"></div>
+                            </div>
+                            
+                            <!-- Equipment -->
+                            <div style="width:80px; height:80px; border:2px solid #94a3b8; border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(255,255,255,0.05); z-index:2;">
+                                <span style="font-size:1.5rem;">🌀</span>
+                                <span style="font-size:0.6rem; color:#94a3b8;">Mélangeur</span>
+                            </div>
+                            <div style="width:30px; height:10px; background:#94a3b8;"></div>
+                            <div style="width:140px; height:100px; border:2px solid #94a3b8; border-radius:8px; position:relative; background: linear-gradient(to bottom, rgba(248,113,113,0.2) 50%, rgba(96,165,250,0.2) 50%); overflow:hidden;">
+                                <div style="position:absolute; top:15%; width:100%; text-align:center; color:#f87171; font-size:0.8rem; font-weight:bold;">Phase Légère (E)</div>
+                                <div style="position:absolute; bottom:15%; width:100%; text-align:center; color:#60a5fa; font-size:0.8rem; font-weight:bold;">Phase Lourde (R)</div>
+                            </div>
+                            
+                            <!-- Outputs -->
+                            <div style="position:absolute; left:65%; top: -10px; text-align:center; transform: translateX(-50%); width: 150px;">
+                                <div style="color:#f87171; font-weight:bold; font-size:0.9rem;">Extrait E<sub id="vis-e-out-num"></sub> 🡅</div>
+                                <div style="font-size:0.75rem; color:#cbd5e1; background:rgba(0,0,0,0.5); padding:2px; border-radius:4px;" id="vis-e-out-val"></div>
+                            </div>
+                            <div style="position:absolute; left:65%; bottom: -10px; text-align:center; transform: translateX(-50%); width: 150px;">
+                                <div style="color:#60a5fa; font-weight:bold; font-size:0.9rem;">Raffinat R<sub id="vis-r-out-num"></sub> 🡇</div>
+                                <div style="font-size:0.75rem; color:#cbd5e1; background:rgba(0,0,0,0.5); padding:2px; border-radius:4px;" id="vis-r-out-val"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+            {% endif %}
+            {% if ('pump' in results.process_types) or ('compressor' in results.process_types) or ('heat_exchanger' in results.process_types) or ('flash' in results.process_types) %}
+            <!-- TAB OPS -->
+            <div id="tab-ops" class="tab-content">
+                <div class="results glass-panel" style="font-size: 1.2rem;">
+                    {% if 'pump' in results.process_types %}
+                        <p>Travail Pompe : <strong>{{ results.op_results.pump.work_kw }} kW</strong></p>
+                        <p>Différentiel de Pression : <strong>{{ results.op_results.pump.delta_p }} kPa</strong></p>
+                    {% endif %}
+                    {% if 'compressor' in results.process_types %}
+                        <p>Puissance de Compression : <strong>{{ results.op_results.compressor.work_kw }} kW</strong></p>
+                        <p>Température de Sortie (Idéale) : <strong>{{ results.op_results.compressor.t_out }} °C</strong></p>
+                    {% endif %}
+                    {% if 'heat_exchanger' in results.process_types %}
+                        <p>Puissance Thermique Échangée : <strong>{{ results.op_results.heat_exchanger.duty_kw }} kW</strong></p>
+                        <p>Température Sortie Cible : <strong>{{ results.op_results.heat_exchanger.t_out }} °C</strong></p>
+                    {% endif %}
+                    {% if 'flash' in results.process_types %}
+                        <p>Taux de vaporisation cible (&psi;) : <strong>{{ results.op_results.flash.psi }}</strong></p>
+                        <p>Température du ballon : <strong>{{ results.op_results.flash.t_flash }} °C</strong></p>
+                        <p>Pression du ballon : <strong>{{ results.op_results.flash.p_flash }} kPa</strong></p>
+                        <p>Débit Vapeur (V) : <strong>{{ results.op_results.flash.flow_v }} %</strong></p>
+                        <p>Débit Liquide (L) : <strong>{{ results.op_results.flash.flow_l }} %</strong></p>
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
+            
+            <style>
+                .flash-drum { border-radius: 50% !important; width: 220px !important; }
+                .extraction-column { background: linear-gradient(180deg, rgba(234, 179, 8, 0.2), rgba(59, 130, 246, 0.2)) !important; }
+            </style>
+        </section>
+    </main>
+</div>
+
+<!-- CHATBOT UI -->
+<style>
+    .chat-btn { position: fixed; bottom: 30px; right: 30px; background: linear-gradient(135deg, #3b82f6, #8b5cf6); border: none; border-radius: 50%; width: 60px; height: 60px; box-shadow: 0 10px 25px rgba(59, 130, 246, 0.5); color: white; font-size: 1.5rem; cursor: pointer; z-index: 1000; transition: 0.3s; }
+    .chat-btn:hover { transform: scale(1.1); }
+    .chat-window { position: fixed; bottom: 100px; right: 30px; width: 350px; height: 450px; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); z-index: 1000; display: flex; flex-direction: column; overflow: hidden; transform: translateY(20px); opacity: 0; pointer-events: none; transition: 0.3s; }
+    .chat-window.open { transform: translateY(0); opacity: 1; pointer-events: auto; }
+    .chat-header { background: rgba(255,255,255,0.05); padding: 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); font-weight: bold; color: #fff; display: flex; justify-content: space-between; align-items: center; }
+    .chat-body { flex: 1; padding: 1rem; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .chat-msg { padding: 10px 15px; border-radius: 15px; max-width: 85%; font-size: 0.9rem; word-wrap: break-word; }
+    .msg-ai { background: rgba(59, 130, 246, 0.2); color: #cbd5e1; align-self: flex-start; border-bottom-left-radius: 2px; }
+    .msg-user { background: #3b82f6; color: #fff; align-self: flex-end; border-bottom-right-radius: 2px; }
+    .chat-input { display: flex; padding: 10px; background: rgba(255,255,255,0.02); border-top: 1px solid rgba(255,255,255,0.1); }
+    .chat-input input { flex: 1; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1); padding: 8px 12px; border-radius: 20px; color: white; outline: none; }
+    .chat-input button { background: #3b82f6; color: white; border: none; padding: 8px 15px; border-radius: 20px; margin-left: 10px; cursor: pointer; }
+</style>
+
+<button class="chat-btn" onclick="toggleChat()">🤖</button>
+<div class="chat-window" id="chatWindow">
+    <div class="chat-header">
+        <span>ProcessInsight Copilot</span>
+        <button onclick="toggleChat()" style="background:transparent; border:none; color:white; cursor:pointer;">✖</button>
+    </div>
+    <div class="chat-body" id="chatBody">
+        <div class="chat-msg msg-ai" id="welcome-msg">Bonjour ! Je suis votre assistant expert. J'analyse vos résultats... Posez-moi n'importe quelle question sur cette simulation !</div>
+    </div>
+    <div class="chat-input">
+        <input type="text" id="chatInput" placeholder="Posez une question sur le procédé..." onkeypress="if(event.key === 'Enter') sendChatMessage()">
+        <button onclick="sendChatMessage()">&#10148;</button>
+    </div>
+</div>
+
+<script>
+    function openTab(evt, tabName) {
+        let i, tabcontent, tablinks;
+        tabcontent = document.getElementsByClassName("tab-content");
+        for (i = 0; i < tabcontent.length; i++) tabcontent[i].classList.remove("active");
+        tablinks = document.getElementsByClassName("tab-btn");
+        for (i = 0; i < tablinks.length; i++) tablinks[i].classList.remove("active");
+        document.getElementById(tabName).classList.add("active");
+        evt.currentTarget.classList.add("active");
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const raw = {{ results.data | tojson }};
+        const c1_name = "{{ results.components[0] }}";
+        
+        Chart.defaults.color = '#94a3b8';
+        Chart.defaults.font.family = 'Inter';
+
+        // 1. Chart XY (Equilibre L-V)
+        new Chart(document.getElementById('chartXY').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: raw.diagrams.xy.map(d=>d.x),
+                datasets: [
+                    { label: 'Idéal', data: raw.diagrams.xy.map(d=>d.x), borderColor: '#64748b', borderDash: [5,5], pointRadius:0 },
+                    { label: 'y = f(x)', data: raw.diagrams.xy.map(d=>d.y), borderColor: '#3b82f6', tension:0.4, pointRadius:0 }
+                ]
+            },
+            options:{ responsive:true, maintainAspectRatio:false, plugins:{title:{display:true, text:'Diagramme d’équilibre x-y (ELV)'}} }
+        });
+
+        // 2. Chart T-x-y
+        new Chart(document.getElementById('chartTXY').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: raw.diagrams.txy.map(d=>d.x),
+                datasets: [
+                    { label: 'Courbe Bulle (Liquide)', data: raw.diagrams.txy.map(d=>d.bubble), borderColor: '#f59e0b', tension:0.4, pointRadius:0 },
+                    { label: 'Courbe Rosée (Vapeur)', data: raw.diagrams.txy.map(d=>d.dew), borderColor: '#10b981', tension:0.4, pointRadius:0 }
+                ]
+            },
+            options:{ responsive:true, maintainAspectRatio:false, plugins:{title:{display:true, text:'Diagramme T-x-y (Isobarique)'}} }
+        });
+
+        // 6. Effet P (Z factor tracking)
+        new Chart(document.getElementById('chartEffectP').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: raw.diagrams.effect_p.map(d=>(d.p/100).toFixed(1) + ' bar'),
+                datasets: [{ label: 'Facteur de Compressibilité (Z)', data: raw.diagrams.effect_p.map(d=>d.z), borderColor: '#f59e0b', pointRadius:4 }]
+            },
+            options:{ responsive:true, maintainAspectRatio:false, plugins:{title:{display:true, text:'Influence de la Pression (Idéalité du Gaz)'}} }
+        });
+
+        // 7. McCabe-Thiele Chart
+        {% if ('distillation' in results.process_types) and results.op_results and results.op_results.distillation %}
+        const mc = {{ results.op_results.distillation | tojson | safe }};
+        const mcStages = mc.stages;
+        
+        let scatterStages = [];
+        for(let i=0; i<mcStages.length-1; i++) {
+            scatterStages.push({x: mcStages[i].x, y: mcStages[i].y});
+            scatterStages.push({x: mcStages[i+1].x, y: mcStages[i].y});
+        }
+        scatterStages.push({x: mcStages[mcStages.length-1].x, y: mcStages[mcStages.length-1].y});
+
+        new Chart(document.getElementById('chartMcCabe').getContext('2d'), {
+            type: 'scatter',
+            data: {
+                datasets: [
+                    { label: 'Equilibre x-y', data: raw.diagrams.xy, borderColor: '#3b82f6', showLine: true, pointRadius:0, tension:0.4 },
+                    { label: 'y=x', data: [{x:0,y:0},{x:1,y:1}], borderColor: '#64748b', showLine: true, borderDash: [5,5], pointRadius:0 },
+                    { label: 'Rectification', data: mc.lines.rectifying, borderColor: '#10b981', showLine: true, pointRadius:0 },
+                    { label: 'Epuisement', data: mc.lines.stripping, borderColor: '#f59e0b', showLine: true, pointRadius:0 },
+                    { label: 'Ligne-q', data: mc.lines.q_line, borderColor: '#ef4444', showLine: true, pointRadius:0 },
+                    { label: 'Etages (' + mc.n_stages + ')', data: scatterStages, borderColor: '#eab308', showLine: true, pointRadius:3 }
+                ]
+            },
+            options:{
+                responsive:true, maintainAspectRatio:false,
+                plugins:{title:{display:true, text:'Construction de McCabe-Thiele'}},
+                scales: { x: { min:0, max:1 }, y: { min:0, max:1 } }
+            }
+        });
+        {% endif %}
+
+        // 8. Ternary Diagram (Plotly)
+        {% if ('extraction' in results.process_types) and results.op_results and results.op_results.extraction %}
+        const ext = {{ results.op_results.extraction | tojson | safe }};
+        
+        const binodalTrace = {
+            type: 'scatterternary',
+            mode: 'lines',
+            a: ext.binodal.map(d => d.solute),
+            b: ext.binodal.map(d => d.diluent),
+            c: ext.binodal.map(d => d.solvent),
+            line: { color: '#3b82f6', width: 2 },
+            name: 'Courbe Binodale'
+        };
+
+        // Lignes principales: F->E1 et S->Rn passant par P
+        const poleLine1 = {
+            type: 'scatterternary',
+            mode: 'lines',
+            a: [ext.points.pole.solute, ext.points.extract.solute],
+            b: [ext.points.pole.diluent, ext.points.extract.diluent],
+            c: [ext.points.pole.solvent, ext.points.extract.solvent],
+            line: { color: '#ef4444', width: 2 },
+            name: 'Pôle - Extrait'
+        };
+        const poleLine2 = {
+            type: 'scatterternary',
+            mode: 'lines',
+            a: [ext.points.pole.solute, ext.points.solvent.solute],
+            b: [ext.points.pole.diluent, ext.points.solvent.diluent],
+            c: [ext.points.pole.solvent, ext.points.solvent.solvent],
+            line: { color: '#10b981', width: 2 },
+            name: 'Pôle - Solvant'
+        };
+
+        const pointsTrace = {
+            type: 'scatterternary',
+            mode: 'markers+text',
+            a: [ext.points.feed.solute, ext.points.solvent.solute, ext.points.raffinate.solute, ext.points.extract.solute, ext.points.mixture.solute, ext.points.pole.solute],
+            b: [ext.points.feed.diluent, ext.points.solvent.diluent, ext.points.raffinate.diluent, ext.points.extract.diluent, ext.points.mixture.diluent, ext.points.pole.diluent],
+            c: [ext.points.feed.solvent, ext.points.solvent.solvent, ext.points.raffinate.solvent, ext.points.extract.solvent, ext.points.mixture.solvent, ext.points.pole.solvent],
+            text: ['Charge (F)', 'Solvant (S)', 'Raffinat cible (Rn)', 'Extrait (E1)', 'Mélange (M)', 'Pôle (P)'],
+            textposition: 'top center',
+            marker: { size: 10, color: ['#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#a855f7', '#fff'] },
+            name: 'Points Clés'
+        };
+
+        const ternaryLayout = {
+            ternary: {
+                sum: 1,
+                aaxis: { title: 'Soluté (C)', titlefont: { color: '#fff' }, tickfont: { color: '#94a3b8' } },
+                baxis: { title: 'Diluant (A)', titlefont: { color: '#fff' }, tickfont: { color: '#94a3b8' } },
+                caxis: { title: 'Solvant (B)', titlefont: { color: '#fff' }, tickfont: { color: '#94a3b8' } },
+                bgcolor: 'rgba(0,0,0,0)'
+            },
+            paper_bgcolor: 'rgba(0,0,0,0)',
+            plot_bgcolor: 'rgba(0,0,0,0)',
+            showlegend: false,
+            margin: { l: 0, r: 0, b: 0, t: 50 },
+            transition: { duration: 500, easing: 'cubic-in-out' }
+        };
+
+        // Fonction d'animation
+        let animTimer = null;
+        window.startTernaryAnimation = function() {
+            if(animTimer) clearTimeout(animTimer);
+            
+            // On réinitialise le plot
+            Plotly.react('plotly-ternary', [binodalTrace, poleLine1, poleLine2, pointsTrace], ternaryLayout);
+            
+            let stageCount = 0;
+            let isTieLine = true;
+            
+            function stepAnimation() {
+                if(stageCount >= ext.tie_lines.length) return; // Fini
+                
+                if(isTieLine) {
+                    const tl = ext.tie_lines[stageCount];
+                    const trace = {
+                        type: 'scatterternary',
+                        mode: 'lines+markers',
+                        a: tl.map(d => d.solute),
+                        b: tl.map(d => d.diluent),
+                        c: tl.map(d => d.solvent),
+                        line: { color: '#f59e0b', width: 2 },
+                        marker: { size: 6, color: '#f59e0b' },
+                        name: 'Étage ' + (stageCount+1)
+                    };
+                    Plotly.addTraces('plotly-ternary', trace);
+                    isTieLine = false;
+                    animTimer = setTimeout(stepAnimation, 800); // Pause
+                } else {
+                    if(stageCount < ext.operating_lines.length) {
+                        const ol = ext.operating_lines[stageCount];
+                        const trace = {
+                            type: 'scatterternary',
+                            mode: 'lines',
+                            a: ol.map(d => d.solute),
+                            b: ol.map(d => d.diluent),
+                            c: ol.map(d => d.solvent),
+                            line: { color: 'rgba(255,255,255,0.6)', width: 1.5, dash: 'dash' }
+                        };
+                        Plotly.addTraces('plotly-ternary', trace);
+                    }
+                    isTieLine = true;
+                    stageCount++;
+                    animTimer = setTimeout(stepAnimation, 800);
+                }
+            }
+            
+            // Démarrer la boucle après un court délai
+            animTimer = setTimeout(stepAnimation, 1000);
+        };
+
+        // Lancement auto au démarrage
+        startTernaryAnimation();
+
+        // Fonction pour afficher le visualiseur d'étage
+        window.showStageVisualizer = function(stageIdx, stageData, totalStages) {
+            document.getElementById('stage-visualizer').style.display = 'block';
+            document.getElementById('vis-stage-num').innerText = stageIdx;
+            
+            // Indices (Contre-courant)
+            document.getElementById('vis-r-in-num').innerText = stageIdx - 1;
+            document.getElementById('vis-e-in-num').innerText = stageIdx + 1;
+            document.getElementById('vis-r-out-num').innerText = stageIdx;
+            document.getElementById('vis-e-out-num').innerText = stageIdx;
+            
+            // Affichage spécial pour R0 (Charge) et En+1 (Solvant)
+            if(stageIdx === 1) {
+                document.getElementById('vis-r-in-num').innerText = "F (Charge)";
+                document.getElementById('vis-r-in-val').innerHTML = `Soluté: ${(ext.points.feed.solute*100).toFixed(1)}%`;
+            } else {
+                document.getElementById('vis-r-in-val').innerHTML = `Soluté vient de R${stageIdx-1}`;
+            }
+
+            if(stageIdx === totalStages) {
+                document.getElementById('vis-e-in-num').innerText = "S (Solvant)";
+                document.getElementById('vis-e-in-val').innerHTML = `Solvant pur`;
+            } else {
+                document.getElementById('vis-e-in-val').innerHTML = `Soluté vient de E${stageIdx+1}`;
+            }
+
+            // Outputs exacts calculés
+            document.getElementById('vis-e-out-val').innerHTML = `Soluté: ${(stageData.extract.solute*100).toFixed(1)}%<br>Solvant: ${(stageData.extract.solvent*100).toFixed(1)}%`;
+            document.getElementById('vis-r-out-val').innerHTML = `Soluté: ${(stageData.raffinate.solute*100).toFixed(1)}%<br>Diluant: ${(stageData.raffinate.diluent*100).toFixed(1)}%`;
+            
+            // Highlight row
+            document.querySelectorAll('.stage-row').forEach(row => row.style.background = 'transparent');
+            event.currentTarget.style.background = 'rgba(255,255,255,0.1)';
+        };
+        {% endif %}
+
+        // 9. Absorption Diagram (Plotly)
+        {% if ('absorption' in results.process_types) and results.op_results and results.op_results.absorption %}
+        const absData = {{ results.op_results.absorption | tojson | safe }};
+        
+        const eqTrace = {
+            x: absData.diagram.eq_line.map(p => p.x),
+            y: absData.diagram.eq_line.map(p => p.y),
+            mode: 'lines',
+            line: { color: '#10b981', width: 2 },
+            name: "Courbe d'Équilibre (y = Kx)"
+        };
+        
+        const opTrace = {
+            x: absData.diagram.op_line.map(p => p.x),
+            y: absData.diagram.op_line.map(p => p.y),
+            mode: 'lines',
+            line: { color: '#3b82f6', width: 2, dash: 'dash' },
+            name: "Droite Opératoire"
+        };
+        
+        // Tracé statique initial
+        Plotly.newPlot('plotly-absorption', [eqTrace, opTrace], {
+            title: { text: "Diagramme de McCabe-Thiele (Absorption)", font: {color: '#f8fafc'} },
+            paper_bgcolor: 'rgba(0,0,0,0)',
+            plot_bgcolor: 'rgba(255,255,255,0.05)',
+            xaxis: { title: 'Fraction molaire (x) dans Liquide', gridcolor: 'rgba(255,255,255,0.1)', tickfont: {color: '#cbd5e1'} },
+            yaxis: { title: 'Fraction molaire (y) dans Gaz', gridcolor: 'rgba(255,255,255,0.1)', tickfont: {color: '#cbd5e1'} },
+            font: { color: '#f8fafc' },
+            legend: { x: 0, y: 1, bgcolor: 'rgba(0,0,0,0.5)' }
+        });
+
+        window.startAbsorptionAnimation = function() {
+            let frames = [];
+            let xPoints = [];
+            let yPoints = [];
+            
+            // Les étages calculés par le moteur
+            const stages = absData.diagram.stages;
+            
+            for(let i=0; i<stages.length; i++) {
+                xPoints.push(stages[i].x);
+                yPoints.push(stages[i].y);
+                frames.push({
+                    name: `step${i}`,
+                    data: [{ x: xPoints.slice(), y: yPoints.slice(), mode: 'lines', line: { color: '#ef4444', width: 2, shape: 'hv' }, name: 'Étages Théoriques' }]
+                });
+            }
+            
+            Plotly.addTraces('plotly-absorption', {
+                x: [xPoints[0]],
+                y: [yPoints[0]],
+                mode: 'lines',
+                line: { color: '#ef4444', width: 2 },
+                name: 'Étages Théoriques'
+            });
+            
+            Plotly.animate('plotly-absorption', frames, {
+                transition: { duration: 100, easing: 'linear' },
+                frame: { duration: 100, redraw: false },
+                mode: 'next'
+            });
+        };
+
+        // Lancer l'animation automatiquement avec un léger délai
+        setTimeout(startAbsorptionAnimation, 500);
+        {% endif %}
+
+        // Animation de la molécule
+        const m1 = document.getElementById('molecule-c1');
+        const m2 = document.getElementById('molecule-c2');
+        if (m1 && m2) {
+            setTimeout(() => { 
+                m1.style.bottom = raw.y1 > 0.8 ? '350px' : '200px'; 
+                m2.style.bottom = raw.y2 > 0.6 ? '320px' : '50px'; 
+            }, 500);
+        }
+    });
+
+    async function exportPDF() {
+        alert('Génération de PDF amorcée, vos graphiques seront figés...');
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const src1 = document.getElementById('export-source');
+        const canvas1 = await html2canvas(src1);
+        pdf.addImage(canvas1.toDataURL('image/png'), 'PNG', 10, 10, 190, 80);
+        pdf.save("ProcessInsight_Rapport_Scientifique.pdf");
+    }
+
+    // --- COPILOT IA LOGIC ---
+    let copilotInitialized = false;
+    
+    function toggleChat() {
+        const win = document.getElementById('chatWindow');
+        win.classList.toggle('open');
+        if (win.classList.contains('open') && !copilotInitialized) {
+            initCopilot();
+            copilotInitialized = true;
+        }
+    }
+
+    function addMessage(text, isUser=false) {
+        const body = document.getElementById('chatBody');
+        const msg = document.createElement('div');
+        msg.className = 'chat-msg ' + (isUser ? 'msg-user' : 'msg-ai');
+        
+        // Nettoyage et formatage HTML simple du Markdown
+        let htmlText = text.replace(/\n\*/g, '<br>•').replace(/\n/g, '<br>');
+        htmlText = htmlText.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+        htmlText = htmlText.replace(/\*(.*?)\*/g, '<em>$1</em>');
+        
+        msg.innerHTML = htmlText;
+        body.appendChild(msg);
+        body.scrollTop = body.scrollHeight;
+    }
+
+    function getSimulationContext() {
+        const raw = {{ results.data | tojson | safe }};
+        const ops = {{ results.op_results | tojson | safe }};
+        return {
+            process_types: "{{ results.process_types | join(', ') }}",
+            model_used: "{{ results.model_used }}",
+            components: "{{ results.components | join(', ') }}",
+            T: "{{ results.equilibrium.T }}",
+            P_sys: "{{ results.equilibrium.P_sys }}",
+            P_bubble: raw.P_bubble,
+            P_dew: raw.P_dew,
+            y1: raw.y1,
+            Z_factor: raw.Z_factor,
+            K1: raw.K1,
+            op_results: ops
+        };
+    }
+
+    async function processAIRequest(api_key, question) {
+        const payload = {
+            api_key: api_key,
+            context_data: getSimulationContext(),
+            question: question
+        };
+        
+        try {
+            const res = await fetch('/api/ask_ai', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            return data.answer;
+        } catch(e) {
+            return "Erreur réseau avec le serveur AI.";
+        }
+    }
+
+    async function initCopilot() {
+        // Envoi context initial
+        const ans = await processAIRequest(null, null);
+        document.getElementById('welcome-msg').style.display = 'none';
+        addMessage(ans);
+        
+        if (ans.includes('Veuillez fournir une clé API')) {
+            document.getElementById('chatInput').placeholder = "Collez votre clé API Gemini...";
+        }
+    }
+
+    async function sendChatMessage() {
+        const input = document.getElementById('chatInput');
+        const text = input.value.trim();
+        if (!text) return;
+        
+        input.value = "";
+        
+        // Check if user is sending API key (no spaces and long, or placeholder indicates it)
+        let isKey = text.length > 20 && !text.includes(' ');
+        if(isKey) {
+            document.getElementById('chatInput').placeholder = "Posez une question sur le procédé...";
+            addMessage("Clé API ajoutée. Reconnexion...", false);
+            const ans = await processAIRequest(text, null);
+            addMessage(ans, false);
+            return;
+        }
+
+        addMessage(text, true);
+        
+        // Typing effect
+        const typingId = 'typing-' + Date.now();
+        const body = document.getElementById('chatBody');
+        const typingMsg = document.createElement('div');
+        typingMsg.className = 'chat-msg msg-ai';
+        typingMsg.id = typingId;
+        typingMsg.innerText = "L'Agent réfléchit...";
+        body.appendChild(typingMsg);
+        body.scrollTop = body.scrollHeight;
+
+        const ans = await processAIRequest(null, text);
+        
+        document.getElementById(typingId).remove();
+        addMessage(ans, false);
+    }
+</script>
+{% endblock %}
