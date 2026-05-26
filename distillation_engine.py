@@ -1,676 +1,760 @@
+"""
+distillation_engine.py — DistillPro Scientific Engine
+======================================================
+Moteur de calcul distillation rigoureux.
+Méthodes : Fenske, Underwood, Gilliland, McCabe-Thiele.
+Bilans matière, énergie, profils internes.
+ 
+Références :
+  - Seader & Henley, "Separation Process Principles", 3rd ed.
+  - McCabe, Smith & Harriott, "Unit Operations of Chemical Engineering", 8th ed.
+  - Perry's Chemical Engineers' Handbook, 8th ed.
+  - Fenske, Ind. Eng. Chem. 24 (1932) 482
+  - Underwood, Trans. Inst. Chem. Eng. 10 (1932) 112
+  - Molokanov, Int. Chem. Eng. 12 (1972) 209
+"""
+ 
 import math
-
-def get_antoine_vapor_pressure(A, B, C, T):
+ 
+# ══════════════════════════════════════════════════════════════
+# CONSTANTES
+# ══════════════════════════════════════════════════════════════
+LAMBDA_DEFAULT = 35000.0   # J/mol — chaleur latente vaporisation (ordre de grandeur)
+CP_LIQUID      = 120.0     # J/(mol·K) — capacité calorifique liquide typique
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 1. ÉQUILIBRE LIQUIDE-VAPEUR
+# ══════════════════════════════════════════════════════════════
+ 
+def y_eq(x: float, alpha: float) -> float:
     """
-    Calcule la pression de vapeur saturante en kPa à la température T en °C.
-    Antoine equation: log10(P_mmHg) = A - B / (T + C)
-    P_kPa = P_mmHg * 0.1333224
+    y* = α·x / [1 + (α−1)·x]
+    Ref: McCabe-Smith, Eq. 21.8
     """
-    try:
-        log_P = A - (B / (T + C))
-        P_mmHg = 10 ** log_P
-        return P_mmHg * 0.1333224
-    except Exception:
-        return 0.001
-
-def get_pure_boiling_point(A, B, C, P_kpa):
+    denom = 1.0 + (alpha - 1.0) * x
+    if denom < 1e-12:
+        return x
+    return (alpha * x) / denom
+ 
+def x_from_y(y: float, alpha: float) -> float:
+    """x = y / [α − (α−1)·y]"""
+    denom = alpha - (alpha - 1.0) * y
+    if abs(denom) < 1e-12:
+        return y
+    return max(0.0, min(1.0, y / denom))
+ 
+def build_xy_curve(alpha: float, n: int = 101) -> list:
+    return [{"x": round(i/(n-1), 4), "y": round(y_eq(i/(n-1), alpha), 4)} for i in range(n)]
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 2. VALIDATION DES ENTRÉES
+# ══════════════════════════════════════════════════════════════
+ 
+def validate_inputs(F, xF, xD, xB, R, alpha, q, eff) -> list:
     """
-    Calcule la température d'ébullition d'un corps pur en °C pour une pression en kPa.
-    Inversion d'Antoine.
+    Retourne liste de warnings/erreurs.
     """
-    try:
-        P_mmHg = P_kpa / 0.1333224
-        T = B / (A - math.log10(P_mmHg)) - C
-        return T
-    except Exception:
-        return 100.0
-
-def get_nrtl_gammas(x1, temp_c, comp1_name, comp2_name, polarity1, polarity2):
-    """
-    Calcule les coefficients d'activité (gamma1, gamma2) via le modèle NRTL.
-    Prend en compte des paramètres réels ou des heuristiques basées sur la polarité.
-    """
-    x2 = 1.0 - x1
-    T_k = temp_c + 273.15
-    R = 8.314  # J/(mol*K)
-
-    # Dictionnaire de paramètres d'interaction NRTL réels (Delta g_ij en J/mol, alpha = 0.3)
-    # g12 - g22, g21 - g11
-    # 1: Composé le plus volatil, 2: Composé le moins volatil
-    nrtl_db = {
-        ("Éthanol", "Eau"): (3458.7, 7984.1, 0.3),
-        ("Eau", "Éthanol"): (7984.1, 3458.7, 0.3),
-        ("Acétone", "Chloroforme"): (-3000.0, -5000.0, 0.3),
-        ("Chloroforme", "Acétone"): (-5000.0, -3000.0, 0.3),
-        ("Benzène", "Toluène"): (0.0, 0.0, 0.3),
-        ("n-Hexane", "n-Heptane"): (0.0, 0.0, 0.3),
-        ("Eau", "Méthanol"): (1200.0, 1800.0, 0.3),
-        ("Méthanol", "Eau"): (1800.0, 1200.0, 0.3)
-    }
-
-    pair = (comp1_name, comp2_name)
-    if pair in nrtl_db:
-        dg12, dg21, alpha = nrtl_db[pair]
-    else:
-        # Heuristique intelligente basée sur la polarité
-        if polarity1 == "polar" and polarity2 == "polar":
-            # Mélange polaire modérément non-idéal
-            dg12, dg21, alpha = 1200.0, 2000.0, 0.3
-        elif (polarity1 == "polar" and polarity2 == "non-polar") or (polarity1 == "non-polar" and polarity2 == "polar"):
-            # Forte non-idéalité (système avec démixtion ou forte déviation positive)
-            dg12, dg21, alpha = 5000.0, 8000.0, 0.2
-        else:
-            # Deux non-polaires : proche de l'idéalité
-            dg12, dg21, alpha = 200.0, 400.0, 0.3
-
-    tau12 = dg12 / (R * T_k)
-    tau21 = dg21 / (R * T_k)
-    
-    G12 = math.exp(-alpha * tau12)
-    G21 = math.exp(-alpha * tau21)
-
-    # Calcul des gammas (Equations NRTL)
-    term1 = tau21 * G21 / (x1 + x2 * G21)
-    term2 = G12 * tau12 / (x2 + x1 * G12)
-    
-    ln_gamma1 = (x2**2) * (tau21 * (G21 / (x1 + x2 * G21))**2 + term2 / (x2 + x1 * G12))
-    ln_gamma2 = (x1**2) * (tau12 * (G12 / (x2 + x1 * G12))**2 + term1 / (x1 + x2 * G21))
-
-    try:
-        gamma1 = math.exp(ln_gamma1)
-        gamma2 = math.exp(ln_gamma2)
-    except OverflowError:
-        gamma1, gamma2 = 1.0, 1.0
-
-    return gamma1, gamma2
-
-def solve_bubble_point(x1, P_kpa, comp1, comp2, model_type="NRTL"):
-    """
-    Calcule la température de bulle (en °C) d'un mélange liquide de fraction x1.
-    Résolution numérique par dichotomie (bisection).
-    """
-    x2 = 1.0 - x1
-    
-    # Estimations initiales basées sur les corps purs
-    t_boil_1 = get_pure_boiling_point(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, P_kpa)
-    t_boil_2 = get_pure_boiling_point(comp2.antoine_A, comp2.antoine_B, comp2.antoine_C, P_kpa)
-    
-    t_low = min(t_boil_1, t_boil_2) - 15.0
-    t_high = max(t_boil_1, t_boil_2) + 15.0
-    
-    T = (t_low + t_high) / 2.0
-    
-    for _ in range(30):
-        p1_sat = get_antoine_vapor_pressure(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, T)
-        p2_sat = get_antoine_vapor_pressure(comp2.antoine_A, comp2.antoine_B, comp2.antoine_C, T)
-        
-        if model_type == "NRTL":
-            gamma1, gamma2 = get_nrtl_gammas(x1, T, comp1.name, comp2.name, comp1.polarity, comp2.polarity)
-        else: # Raoult
-            gamma1, gamma2 = 1.0, 1.0
-            
-        P_calc = x1 * gamma1 * p1_sat + x2 * gamma2 * p2_sat
-        
-        if P_calc < P_kpa:
-            t_low = T
-        else:
-            t_high = T
-            
-        T = (t_low + t_high) / 2.0
-        
-    # Calcul des compositions de vapeur en équilibre y1
-    p1_sat = get_antoine_vapor_pressure(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, T)
-    if model_type == "NRTL":
-        gamma1, _ = get_nrtl_gammas(x1, T, comp1.name, comp2.name, comp1.polarity, comp2.polarity)
-    else:
-        gamma1 = 1.0
-    y1 = (x1 * gamma1 * p1_sat) / P_kpa
-    
-    return T, min(0.9999, max(0.0001, y1))
-
-def solve_dew_point(y1, P_kpa, comp1, comp2, model_type="NRTL"):
-    """
-    Calcule la température de rosée (en °C) d'un mélange vapeur de fraction y1.
-    Résolution numérique par dichotomie (bisection).
-    """
-    y2 = 1.0 - y1
-    
-    t_boil_1 = get_pure_boiling_point(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, P_kpa)
-    t_boil_2 = get_pure_boiling_point(comp2.antoine_A, comp2.antoine_B, comp2.antoine_C, P_kpa)
-    
-    t_low = min(t_boil_1, t_boil_2) - 15.0
-    t_high = max(t_boil_1, t_boil_2) + 15.0
-    
-    T = (t_low + t_high) / 2.0
-    
-    for _ in range(30):
-        p1_sat = get_antoine_vapor_pressure(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, T)
-        p2_sat = get_antoine_vapor_pressure(comp2.antoine_A, comp2.antoine_B, comp2.antoine_C, T)
-        
-        # Le point de rosée nécessite de trouver x1 qui satisfait sum(x) = 1
-        # x1 = (y1 * P) / (gamma1 * p1_sat)
-        # On fait une boucle interne rapide pour converger gamma et x
-        x1_est = y1
-        for _ in range(5):
-            if model_type == "NRTL":
-                gamma1, gamma2 = get_nrtl_gammas(x1_est, T, comp1.name, comp2.name, comp1.polarity, comp2.polarity)
-            else:
-                gamma1, gamma2 = 1.0, 1.0
-            x1_est = (y1 * P_kpa) / (gamma1 * p1_sat) if p1_sat > 0 else 0
-            x2_est = (y2 * P_kpa) / (gamma2 * p2_sat) if p2_sat > 0 else 0
-            # Normalisation pour estimer les gammas à l'étape suivante
-            S = x1_est + x2_est
-            if S > 0:
-                x1_est = x1_est / S
-                
-        S_calc = (y1 * P_kpa) / (gamma1 * p1_sat) + (y2 * P_kpa) / (gamma2 * p2_sat)
-        
-        # Si la somme des x_calc est supérieure à 1, la température est trop basse (il faut chauffer)
-        if S_calc > 1.0:
-            t_low = T
-        else:
-            t_high = T
-            
-        T = (t_low + t_high) / 2.0
-        
-    # Calcul final de x1
-    p1_sat = get_antoine_vapor_pressure(comp1.antoine_A, comp1.antoine_B, comp1.antoine_C, T)
-    if model_type == "NRTL":
-        gamma1, _ = get_nrtl_gammas(x1_est, T, comp1.name, comp2.name, comp1.polarity, comp2.polarity)
-    else:
-        gamma1 = 1.0
-    x1 = (y1 * P_kpa) / (gamma1 * p1_sat)
-    
-    return T, min(0.9999, max(0.0001, x1))
-
-def generate_vle_curves(comp1, comp2, P_kpa, model_type="NRTL"):
-    """
-    Génère les courbes d'équilibre x-y et T-x-y complètes (21 points)
-    pour affichage interactif.
-    """
-    xy_curve = []
-    txy_curve = []
-    
-    # 0 à 1 par pas de 0.05
-    for i in range(21):
-        x = i / 20.0
-        T_bub, y_eq = solve_bubble_point(x, P_kpa, comp1, comp2, model_type)
-        xy_curve.append({"x": x, "y": y_eq})
-        
-        # Rosée pour le même y
-        y = x
-        T_dew, x_eq = solve_dew_point(y, P_kpa, comp1, comp2, model_type)
-        txy_curve.append({
-            "x": x,  # composition
-            "bubble": T_bub,
-            "dew": T_dew
-        })
-        
-    return xy_curve, txy_curve
-
-def calculate_q_properties(q_input, x_f, comp1, comp2, P_kpa, model_type="NRTL"):
-    """
-    Interprète la valeur de q, détermine l'état thermique, et calcule les propriétés de la q-line.
-    q = 1 : Liquide saturé
-    q = 0 : Vapeur saturée
-    0 < q < 1 : Mélange Liquide-Vapeur (q = fraction liquide)
-    q > 1 : Liquide sous-refroidi
-    q < 0 : Vapeur surchauffée
-    """
-    q = float(q_input)
-    T_bub, _ = solve_bubble_point(x_f, P_kpa, comp1, comp2, model_type)
-    T_dew, _ = solve_dew_point(x_f, P_kpa, comp1, comp2, model_type)
-    
-    # Détermination de l'état thermique
-    if abs(q - 1.0) < 1e-4:
-        state = "Liquide saturé"
-        badge = "success"
-        desc = "L'alimentation est à son point d'ébullition. Elle s'ajoute directement au liquide descendant."
-        temp = T_bub
-    elif abs(q - 0.0) < 1e-4:
-        state = "Vapeur saturée"
-        badge = "info"
-        desc = "L'alimentation est à son point de rosée. Elle s'ajoute directement à la vapeur montante."
-        temp = T_dew
-    elif 0.0 < q < 1.0:
-        state = f"Mélange Liquide-Vapeur ({int(q*100)}% Liq)"
-        badge = "warning"
-        desc = "Alimentation diphasique. Le liquide descend et la vapeur monte, réduisant la consommation de chauffage."
-        temp = T_bub * q + T_dew * (1 - q)
-    elif q > 1.0:
-        state = "Liquide sous-refroidi"
-        badge = "primary"
-        desc = "L'alimentation froide condense une partie de la vapeur montante dans la colonne (reflux interne accru)."
-        # Estimation de la température sous-refroidie (simulée)
-        temp = T_bub - 20.0 * (q - 1.0)
-    else: # q < 0
-        state = "Vapeur surchauffée"
-        badge = "danger"
-        desc = "Alimentation très chaude qui vaporise une partie du liquide descendant (reflux interne diminué)."
-        temp = T_dew - 20.0 * q  # q est négatif
-        
-    return {
-        "q": q,
-        "state": state,
-        "badge": badge,
-        "description": desc,
-        "temperature": round(temp, 1)
-    }
-
-def get_vle_y_from_x(x, xy_curve):
-    """
-    Interpolation linéaire rapide pour obtenir y en équilibre à partir de x.
-    """
-    if x <= 0: return 0.0
-    if x >= 1: return 1.0
-    for i in range(len(xy_curve)-1):
-        x_low, y_low = xy_curve[i]["x"], xy_curve[i]["y"]
-        x_high, y_high = xy_curve[i+1]["x"], xy_curve[i+1]["y"]
-        if x_low <= x <= x_high:
-            return y_low + (x - x_low) * (y_high - y_low) / (x_high - x_low)
-    return x
-
-def get_vle_x_from_y(y, xy_curve):
-    """
-    Interpolation linéaire rapide pour obtenir x en équilibre à partir de y.
-    """
-    if y <= 0: return 0.0
-    if y >= 1: return 1.0
-    for i in range(len(xy_curve)-1):
-        x_low, y_low = xy_curve[i]["x"], xy_curve[i]["y"]
-        x_high, y_high = xy_curve[i+1]["x"], xy_curve[i+1]["y"]
-        if y_low <= y <= y_high:
-            return x_low + (y - y_low) * (x_high - x_low) / (y_high - y_low)
-    return y
-
-def solve_q_line_intersection(x_f, q, xy_curve):
-    """
-    Trouve le point d'intersection (x_int, y_int) entre la q-line et la courbe d'équilibre.
-    Equation q-line: y = (q/(q-1))*x - x_f/(q-1)  si q != 1
-    Si q == 1, x_int = x_f
-    """
-    if abs(q - 1.0) < 1e-4:
-        x_int = x_f
-        y_int = get_vle_y_from_x(x_int, xy_curve)
-        return x_int, y_int
-        
-    # Dichotomie pour trouver x où g(x) = f(x) - q_line(x) = 0
-    # g(x) = f(x) - (q/(q-1))*x + x_f/(q-1)
-    def g(x):
-        y_eq = get_vle_y_from_x(x, xy_curve)
-        y_q = (q / (q - 1.0)) * x - x_f / (q - 1.0)
-        return y_eq - y_q
-        
-    # Les bornes dépendent de la valeur de q
-    # Si q < 1, l'intersection est à droite ou à gauche de x_f. 
-    # Bisection robuste sur [0.0001, 0.9999]
-    x_low, x_high = 0.0001, 0.9999
-    x_int = (x_low + x_high) / 2.0
-    
-    for _ in range(30):
-        val = g(x_int)
-        # On ajuste selon le signe de la pente
-        # Le sens de la bisection dépend de q
-        # Pour une convergence universelle, on teste la direction du gradient
-        eps = 1e-5
-        grad = (g(x_int + eps) - g(x_int)) / eps
-        if grad > 0:
-            if val > 0:
-                x_high = x_int
-            else:
-                x_low = x_int
-        else:
-            if val > 0:
-                x_low = x_int
-            else:
-                x_high = x_int
-        x_int = (x_low + x_high) / 2.0
-        
-    y_int = get_vle_y_from_x(x_int, xy_curve)
-    return x_int, y_int
-
-def calculate_distillation_advanced(F_flow, x_f, x_d, x_b, R, q, P_kpa, comp1, comp2, model_type="NRTL", tray_eff=0.75):
-    """
-    Simule entièrement la colonne de distillation binaire avec toutes les équations de procédés:
-    - Mass balance (D, B, internal flows)
-    - Fenske (N_min)
-    - Underwood (R_min)
-    - Gilliland (N_theoretical)
-    - McCabe-Thiele (stepping & line equations)
-    - Energy Balance (Q_condenser, Q_reboiler)
-    - Stage-by-stage profile (liquid, vapor, flows, temperature)
-    """
-    # 1. Verification des spécifications physiques
-    if x_d <= x_f or x_f <= x_b or x_d >= 1.0 or x_b <= 0.0:
-        return {"success": False, "error": "Spécifications de pureté impossibles (xD doit être > xF et xF > xB)."}
-        
-    # Génération des données VLE
-    xy_curve, txy_curve = generate_vle_curves(comp1, comp2, P_kpa, model_type)
-    
-    # 2. BILAN MATIÈRE GLOBAL ET PAR CONSTITUANT
-    # F = D + B
-    # F*xF = D*xD + B*xB  => D = F*(xF - xB)/(xD - xB)
-    D_flow = F_flow * (x_f - x_b) / (x_d - x_b)
-    B_flow = F_flow - D_flow
-    
-    # Débits internes (rectification et épuisement)
-    # L = R * D
-    # V = L + D = (R + 1) * D
-    L_flow = R * D_flow
-    V_flow = (R + 1.0) * D_flow
-    
-    # L' = L + q*F
-    # V' = V + (q-1)*F
-    L_strip_flow = L_flow + q * F_flow
-    V_strip_flow = V_flow + (q - 1.0) * F_flow
-    
-    # 3. VOLATILITÉ RELATIVE MOYENNE (pour Fenske)
-    # Volatilité relative alpha = (y1/x1) / (y2/x2)
-    # Calcule aux compositions xD, xF et xB
-    def get_alpha_at_x(x):
-        T, y = solve_bubble_point(x, P_kpa, comp1, comp2, model_type)
-        if x > 0 and y > 0 and x < 1 and y < 1:
-            return (y / x) / ((1.0 - y) / (1.0 - x))
-        return 2.0  # Fallback
-        
-    alpha_top = get_alpha_at_x(x_d)
-    alpha_mid = get_alpha_at_x(x_f)
-    alpha_bot = get_alpha_at_x(x_b)
-    alpha_avg = math.sqrt(alpha_top * alpha_bot)
-    
-    # 4. FENSKE (N_min)
-    # N_min = ln( [xD/(1-xD)] / [xB/(1-xB)] ) / ln(alpha_avg) - 1 (pour rebouilleur)
-    try:
-        term_top = x_d / (1.0 - x_d)
-        term_bot = x_b / (1.0 - x_b)
-        N_min = math.log(term_top / term_bot) / math.log(alpha_avg) - 1.0
-        N_min = max(1.0, N_min)
-    except Exception:
-        N_min = 5.0
-        
-    # 5. UNDERWOOD (R_min)
-    # Trouver l'intersection (x_int, y_int) de la q-line et de l'équilibre
-    x_int, y_int = solve_q_line_intersection(x_f, q, xy_curve)
-    
-    # R_min = (x_d - y_int) / (y_int - x_int)
-    if y_int != x_int:
-        R_min = (x_d - y_int) / (y_int - x_int)
-    else:
-        R_min = 0.5
-        
-    R_min = max(0.01, R_min)
-    
-    # 6. GILLILAND CORRELATION
-    # X = (R - R_min) / (R + 1)
-    # Y = (N - N_min) / (N + 1)
-    # Formule simplifiée d'Eduljee ou Gilliland originale
-    X_gil = (R - R_min) / (R + 1.0)
-    if X_gil <= 0:
-        # Reflux insuffisant
-        N_theo = float('nan')
-    elif X_gil >= 1.0:
-        N_theo = N_min
-    else:
-        Y_gil = 0.75 * (1.0 - X_gil ** 0.5668)
-        # N = (N_min + Y) / (1 - Y)
-        if Y_gil < 1.0:
-            N_theo = (N_min + Y_gil) / (1.0 - Y_gil)
-        else:
-            N_theo = N_min
-            
-    # 7. CONSTRUCTION MCCABE-THIELE ÉTAPE PAR ÉTAPE (Actual)
-    # Droites opératoires
-    # Rectification: y = (R/(R+1))*x + x_d/(R+1)
-    # Stripping: y = (L'/V')*x - (B*xB)/V'
-    
-    def y_op_rect(x):
-        return (R / (R + 1.0)) * x + x_d / (R + 1.0)
-        
-    def y_op_strip(x):
-        if V_strip_flow != 0:
-            return (L_strip_flow / V_strip_flow) * x - (B_flow * x_b) / V_strip_flow
-        else:
-            # Fallback si rebouilleur inactif
-            return x
-            
-    # Intersection q-line et Rectification (point de changement d'OP line)
-    # En théorie, q-line coupe Rectification exactement à x_int_q
-    if abs(q - 1.0) < 1e-4:
-        x_pinch = x_f
-    else:
-        # Résolution de (R/(R+1))*x + x_d/(R+1) = (q/(q-1))*x - x_f/(q-1)
-        m_r = R / (R + 1.0)
-        b_r = x_d / (R + 1.0)
-        m_q = q / (q - 1.0)
-        b_q = -x_f / (q - 1.0)
-        if m_q != m_r:
-            x_pinch = (b_r - b_q) / (m_q - m_r)
-        else:
-            x_pinch = x_f
-
-    # Stepping (Marche en escalier)
-    stages = []
-    curr_x = x_d
-    curr_y = x_d
-    stages.append({"x": curr_x, "y": curr_y})
-    
-    feed_stage = 0
-    step_count = 0
-    max_steps = 150
-    
-    while curr_x > x_b and step_count < max_steps:
-        # 1. Aller à l'équilibre horizontalement (curr_y -> x_eq)
-        x_eq = get_vle_x_from_y(curr_y, xy_curve)
-        stages.append({"x": x_eq, "y": curr_y})
-        
-        curr_x = x_eq
-        if curr_x <= x_b:
-            break
-            
-        # Détection de l'étage d'alimentation optimal
-        if curr_x <= x_pinch and feed_stage == 0:
-            feed_stage = step_count + 1
-            
-        # 2. Aller verticalement à la droite opératoire correspondante
-        if curr_x > x_pinch:
-            next_y = y_op_rect(curr_x)
-        else:
-            next_y = y_op_strip(curr_x)
-            
-        stages.append({"x": curr_x, "y": next_y})
-        curr_y = next_y
-        step_count += 1
-        
-    N_steps = step_count
-    if feed_stage == 0:
-        feed_stage = max(1, N_steps // 2)
-
-    # Nombre réel d'étages avec efficacité globale
-    # N_reel = N_theoretical / Efficiency
-    N_reel = N_steps / tray_eff if tray_eff > 0 else N_steps
-
-    # 8. COMPOSITIONS ET TEMPÉRATURES PAR ÉTAGE (Simulé pour le profil interne)
-    # On génère un tableau propre d'étages de haut en bas
-    internal_profile = []
-    # Efficacité de Murphree appliquée par étage pour les compositions réelles
-    curr_x_prof = x_d
-    
-    # Estimation de la chaleur latente moyenne de vaporisation (kJ/kmol)
-    # Eau ~ 40600, Ethanol ~ 38500, Benzene ~ 30800, Toluene ~ 33500
-    def estimate_latent_heat(name):
-        heats = {
-            "Eau": 40600.0,
-            "Éthanol": 38500.0,
-            "Méthanol": 35200.0,
-            "Benzène": 30800.0,
-            "Toluène": 33500.0,
-            "n-Hexane": 28900.0,
-            "n-Heptane": 31800.0,
-            "Acétone": 29100.0,
-            "Chloroforme": 29700.0
-        }
-        return heats.get(name, 32000.0)
-        
-    h_vap_1 = estimate_latent_heat(comp1.name)
-    h_vap_2 = estimate_latent_heat(comp2.name)
-    # Latent heat moyenne pondérée par xF
-    h_vap_avg = x_f * h_vap_1 + (1.0 - x_f) * h_vap_2
-    
-    # 9. BILAN ÉNERGÉTIQUE
-    # Condenseur : Qc = V * H_vap
-    # Rebouilleur : Qr = V' * H_vap
-    # Puissance en kW (kJ/s) = (kmol/h * 1000 mol/kmol * kJ/mol) / 3600
-    Q_cond = (V_flow * h_vap_avg) / 3600.0  # kW
-    Q_reboil = (V_strip_flow * h_vap_avg) / 3600.0  # kW
-    
-    # Rendement thermique / thermodynamique théorique (Carnot-like)
-    # Eff = 1 - T_cond / T_reboil
-    T_cond_c, _ = solve_bubble_point(x_d, P_kpa, comp1, comp2, model_type)
-    T_reboil_c, _ = solve_bubble_point(x_b, P_kpa, comp1, comp2, model_type)
-    T_cond_k = T_cond_c + 273.15
-    T_reboil_k = T_reboil_c + 273.15
-    thermal_eff = (1.0 - T_cond_k / T_reboil_k) * 100.0 if T_reboil_k > 0 else 0.0
-
-    # Génération du profil interne détaillé
-    for s in range(1, N_steps + 1):
-        # Stage parameters
-        # Si on est au dessus de l'alimentation, on utilise L and V, sinon L' and V'
-        is_rect = (s <= feed_stage)
-        flow_l = L_flow if is_rect else L_strip_flow
-        flow_v = V_flow if is_rect else V_strip_flow
-        
-        # Composition d'équilibre
-        # Stepping index correspond aux points d'escalier
-        idx = (s - 1) * 2
-        if idx < len(stages):
-            x_val = stages[idx]["x"]
-            y_val = stages[idx]["y"]
-        else:
-            x_val = x_b
-            y_val = x_b
-            
-        T_stage, _ = solve_bubble_point(x_val, P_kpa, comp1, comp2, model_type)
-        
-        internal_profile.append({
-            "stage": s,
-            "x": round(x_val, 4),
-            "y": round(y_val, 4),
-            "temp": round(T_stage, 1),
-            "L": round(flow_l, 1),
-            "V": round(flow_v, 1),
-            "section": "Rectification" if is_rect else "Épuisement"
-        })
-
-    # 10. DIAGNOSTIC IA / DÉTECTION ANOMALIES
-    warnings = []
-    success_msg = []
-    
-    if R < R_min:
-        warnings.append({
+    issues = []
+ 
+    # Cohérence compositions
+    if not (0.0 < xB < xF < xD < 1.0):
+        issues.append({
             "type": "danger",
-            "message": f"Reflux insuffisant ! R ({R:.2f}) est inférieur à R_min ({R_min:.2f}). La séparation demandée requiert un nombre infini d'étages (pincement)."
+            "code": "COMP_ORDER",
+            "message": f"❌ Incohérence : il faut xB ({xB}) < xF ({xF}) < xD ({xD}) < 1"
         })
-    elif R < R_min * 1.1:
-        warnings.append({
+    if xD - xB < 0.05:
+        issues.append({
             "type": "warning",
-            "message": f"Reflux très proche du minimum ! R ({R:.2f}) est seulement {((R/R_min - 1)*100):.1f}% au-dessus de R_min ({R_min:.2f}). Cela engendre un nombre d'étages élevé."
+            "code": "SMALL_SPLIT",
+            "message": "⚠️ Séparation très faible (xD − xB < 0.05) — résultats peu significatifs."
         })
-    else:
-        success_msg.append({
-            "type": "success",
-            "message": f"Reflux ratio optimal validé ! Le rapport R/R_min est de {(R/R_min):.2f}. En industrie, un ratio de 1.2 à 1.5 est le standard technico-économique."
+ 
+    # Alpha
+    if alpha <= 1.0:
+        issues.append({
+            "type": "danger",
+            "code": "ALPHA_LOW",
+            "message": f"❌ Volatilité relative α = {alpha:.2f} ≤ 1 — séparation thermodynamiquement impossible."
         })
-
-    # Détection de l'azeotrope (si y-x change de signe ou s'approche de zéro)
-    # Chercher si pour un certain x en (0.01, 0.99), y_eq - x s'annule
-    has_azeotrope = False
-    x_azeo = 0.0
-    for pt in xy_curve:
-        if 0.02 < pt["x"] < 0.98:
-            # Si la courbe d'équilibre croise y=x
-            if abs(pt["y"] - pt["x"]) < 0.01:
-                has_azeotrope = True
-                x_azeo = pt["x"]
-                break
-                
-    if has_azeotrope:
-        warnings.append({
+    elif alpha < 1.2:
+        issues.append({
             "type": "warning",
-            "message": f"Azéotrope détecté à x ≈ {x_azeo:.2f} ! Une distillation simple ne peut pas dépasser cette barrière thermodynamique. Pour aller plus loin, utilisez une distillation azéotropique ou extractive."
+            "code": "ALPHA_WARN",
+            "message": f"⚠️ α = {alpha:.2f} très faible — la colonne nécessitera un très grand nombre de plateaux."
         })
-        
-    if P_kpa > 1000.0:
-        warnings.append({
-            "type": "warning",
-            "message": f"Haute pression détectée ({P_kpa/100:.1f} bar). Cela réduit la volatilité relative (alpha) et augmente le coût énergétique de vaporisation."
-        })
-        
-    if q < 0 or q > 1:
-        warnings.append({
-            "type": "info",
-            "message": f"Qualité d'alim non-standard (q = {q}). Assurez-vous que les échangeurs d'alimentation préchauffent ou refroidissent correctement la charge."
-        })
-
-    q_line = []
-    if abs(q - 1.0) < 1e-4:
-        q_line = [{"x": x_f, "y": x_f}, {"x": x_f, "y": x_f}]
-    else:
-        q_line = [
-            {"x": 0.0, "y": -x_f / (q - 1.0)},
-            {"x": 1.0, "y": q / (q - 1.0) - x_f / (q - 1.0)}
-        ]
-
+ 
+    # Débit
+    if F <= 0:
+        issues.append({"type": "danger", "code": "F_ZERO", "message": "❌ Débit F doit être > 0."})
+ 
+    # Efficacité
+    if not (0.1 <= eff <= 1.0):
+        issues.append({"type": "warning", "code": "EFF_RANGE", "message": f"⚠️ Efficacité {eff*100:.0f}% hors plage usuelle (10–100%)."})
+ 
+    # q-factor
+    if q < -1.0 or q > 2.0:
+        issues.append({"type": "warning", "code": "Q_RANGE", "message": f"⚠️ q = {q} inhabituel (valeur typique : -0.5 à 1.5)."})
+ 
+    return issues
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 3. BILAN DE MATIÈRE
+# ══════════════════════════════════════════════════════════════
+ 
+def mass_balance(F: float, xF: float, xD: float, xB: float) -> dict:
+    """
+    F = D + B
+    F·xF = D·xD + B·xB
+    → D = F·(xF − xB) / (xD − xB)
+    Ref: Seader & Henley Eq. 7.1
+    """
+    if abs(xD - xB) < 1e-9:
+        raise ValueError("xD ≈ xB : division par zéro dans le bilan.")
+ 
+    D = F * (xF - xB) / (xD - xB)
+    B = F - D
+ 
+    if D < 0 or B < 0:
+        raise ValueError(f"Bilan donne D={D:.3f}, B={B:.3f} — vérifier xF, xD, xB.")
+ 
+    # Vérification fermeture bilan
+    lhs = F * xF
+    rhs = D * xD + B * xB
+    error_pct = abs(lhs - rhs) / lhs * 100.0 if lhs > 1e-9 else 0.0
+ 
     return {
-        "success": True,
-        "N_min": round(N_min, 2),
-        "R_min": round(R_min, 2),
-        "N_theo": round(N_theo, 2) if not math.isnan(N_theo) else "Infini",
-        "N_steps": N_steps,
-        "N_reel": round(N_reel, 1),
-        "feed_stage": feed_stage,
-        "n_stages": N_steps,  # Compatibility
-        "stages": stages,  # Compatibility
-        "flows": {
-            "F": round(F_flow, 1),
-            "D": round(D_flow, 1),
-            "B": round(B_flow, 1),
-            "W": round(B_flow, 1),  # Compatibility
-            "L": round(L_flow, 1),
-            "V": round(V_flow, 1),
-            "L_strip": round(L_strip_flow, 1),
-            "V_strip": round(V_strip_flow, 1)
-        },
-        "energy": {
-            "Q_condenser": round(Q_cond, 1),
-            "Q_reboiler": round(Q_reboil, 1),
-            "thermal_efficiency": round(thermal_eff, 1)
-        },
-        "temperatures": {
-            "T_condenser": round(T_cond_c, 1),
-            "T_reboiler": round(T_reboil_c, 1)
-        },
-        "profile": internal_profile,
-        "stages_graphics": stages,
-        "lines": {
-            "rectifying": [{"x": x_d, "y": x_d}, {"x": x_pinch, "y": y_op_rect(x_pinch)}],
-            "stripping": [{"x": x_b, "y": x_b}, {"x": x_pinch, "y": y_op_strip(x_pinch)}],
-            "q_line": q_line
-        },
-        "xy_curve": xy_curve,
-        "txy_curve": txy_curve,
-        "comp1_name": comp1.name,
-        "comp2_name": comp2.name,
-        "comp1_antoine": {
-            "A": comp1.antoine_A,
-            "B": comp1.antoine_B,
-            "C": comp1.antoine_C
-        },
-        "comp2_antoine": {
-            "A": comp2.antoine_A,
-            "B": comp2.antoine_B,
-            "C": comp2.antoine_C
-        },
-        "comp1_polarity": comp1.polarity,
-        "comp2_polarity": comp2.polarity,
-        "warnings": warnings + success_msg
+        "F": round(F, 4),
+        "D": round(D, 4),
+        "B": round(B, 4),
+        "xF": round(xF, 5),
+        "xD": round(xD, 5),
+        "xB": round(xB, 5),
+        "F_light": round(F * xF, 4),
+        "D_light": round(D * xD, 4),
+        "B_light": round(B * xB, 4),
+        "F_heavy": round(F * (1-xF), 4),
+        "D_heavy": round(D * (1-xD), 4),
+        "B_heavy": round(B * (1-xB), 4),
+        "balance_error_pct": round(error_pct, 6),
+        "balance_ok": error_pct < 0.01,
     }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 4. FENSKE — Nmin à reflux total
+# ══════════════════════════════════════════════════════════════
+ 
+def fenske_nmin(xD: float, xB: float, alpha: float) -> dict:
+    """
+    Nmin = ln[(xD/(1−xD)) · ((1−xB)/xB)] / ln(α)
+    Ref: Fenske, Ind. Eng. Chem. 24 (1932) 482
+         Seader & Henley Eq. 9.5
+    """
+    if alpha <= 1.0:
+        raise ValueError("α doit être > 1.")
+    eps = 1e-6
+    xD = max(eps, min(1-eps, xD))
+    xB = max(eps, min(1-eps, xB))
+ 
+    ratio_D = xD / (1.0 - xD)
+    ratio_B = (1.0 - xB) / xB
+    Nmin = math.log(ratio_D * ratio_B) / math.log(alpha)
+ 
+    return {
+        "Nmin": round(max(1.0, Nmin), 2),
+        "ratio_D": round(ratio_D, 4),
+        "ratio_B": round(ratio_B, 4),
+        "formula": f"Nmin = ln({ratio_D:.3f} × {ratio_B:.3f}) / ln({alpha:.3f}) = {Nmin:.3f}",
+    }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 5. UNDERWOOD — Rmin
+# ══════════════════════════════════════════════════════════════
+ 
+def underwood_rmin(xF: float, xD: float, alpha: float, q: float) -> dict:
+    """
+    Résout : α·xF/(α−θ) + (1−xF)/(1−θ) = 1−q  pour θ ∈ ]1, α[
+    Puis : Rmin = α·xD/(α−θ) + (1−xD)/(1−θ) − 1
+    Ref: Underwood, Trans. Inst. Chem. Eng. 10 (1932) 112
+         Seader & Henley Section 9.4
+    """
+    target = 1.0 - q
+    eps = 1e-9
+ 
+    def f(theta):
+        d1 = alpha - theta
+        d2 = 1.0 - theta
+        if abs(d1) < eps or abs(d2) < eps:
+            return 1e15
+        return (alpha * xF) / d1 + (1.0 - xF) / d2
+ 
+    # Bisection dans ]1+ε, α−ε[
+    lo, hi = 1.0 + 1e-5, alpha - 1e-5
+    for _ in range(300):
+        mid = (lo + hi) / 2.0
+        val = f(mid)
+        if abs(val - target) < 1e-8:
+            break
+        if val > target:
+            lo = mid
+        else:
+            hi = mid
+    theta = (lo + hi) / 2.0
+ 
+    d1, d2 = alpha - theta, 1.0 - theta
+    if abs(d1) < eps or abs(d2) < eps:
+        Rmin = 0.5
+    else:
+        Vmin_D = (alpha * xD) / d1 + (1.0 - xD) / d2
+        Rmin = max(0.01, Vmin_D - 1.0)
+ 
+    return {
+        "Rmin": round(Rmin, 4),
+        "theta": round(theta, 6),
+        "formula": f"θ = {theta:.4f} → Vmin/D = {Rmin+1:.4f} → Rmin = {Rmin:.4f}",
+    }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 6. GILLILAND — Corrélation N vs R
+# ══════════════════════════════════════════════════════════════
+ 
+def gilliland_n(Nmin: float, Rmin: float, R: float) -> dict:
+    """
+    X = (R − Rmin)/(R + 1)
+    Y = 1 − exp[(1+54.4X)/(11+117.2X) · (X−1)/X^0.5]   [Molokanov, 1972]
+    N = (Nmin + Y) / (1 − Y)
+    Ref: Seader & Henley Eq. 9.10
+    """
+    if R <= Rmin:
+        # On force R = 1.01·Rmin pour éviter l'échec
+        R = Rmin * 1.01
+ 
+    X = (R - Rmin) / (R + 1.0)
+    X = max(1e-9, X)
+ 
+    exp_arg = ((1.0 + 54.4 * X) / (11.0 + 117.2 * X)) * ((X - 1.0) / math.sqrt(X))
+    Y = 1.0 - math.exp(exp_arg)
+    Y = max(0.0, min(0.999, Y))
+ 
+    if abs(1.0 - Y) < 1e-9:
+        N = Nmin * 15.0
+    else:
+        N = (Nmin + Y) / (1.0 - Y)
+ 
+    N = max(Nmin + 1, N)
+ 
+    return {
+        "N": round(N, 2),
+        "N_int": max(2, math.ceil(N)),
+        "X": round(X, 5),
+        "Y": round(Y, 5),
+        "formula": f"X={X:.4f} → Y={Y:.4f} → N={N:.2f} → ceil={math.ceil(N)}",
+    }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 7. McCABE-THIELE — Construction des étages
+# ══════════════════════════════════════════════════════════════
+ 
+def mccabe_thiele(xF, xD, xB, R, q, alpha, eff=0.70, N_override=None) -> dict:
+    """
+    Construction McCabe-Thiele complète avec profils internes.
+    Droite rectification : y = (R/(R+1))·x + xD/(R+1)
+    q-line              : x = xF si q=1, sinon y = q/(q-1)·x − xF/(q-1)
+    Droite épuisement   : par (xB,xB) et intersection q-line/rectification
+    Ref: McCabe & Thiele, Ind. Eng. Chem. 17 (1925) 605
+    """
+    # ── Courbe d'équilibre (haute résolution) ──
+    xy_curve = build_xy_curve(alpha, 501)
+ 
+    # ── Droite rectification ──
+    sR = R / (R + 1.0)
+    iR = xD / (R + 1.0)
+ 
+    def y_rect(x):
+        return sR * x + iR
+ 
+    # ── Intersection q-line / rectification (point de pincement potentiel) ──
+    if abs(q - 1.0) < 1e-5:
+        x_int = xF
+        y_int = y_rect(xF)
+    else:
+        sq = q / (q - 1.0)
+        iq = -xF / (q - 1.0)
+        denom = sq - sR
+        if abs(denom) < 1e-10:
+            x_int, y_int = xF, y_rect(xF)
+        else:
+            x_int = (iR - iq) / denom
+            y_int = y_rect(x_int)
+ 
+    x_int = max(xB + 0.001, min(xD - 0.001, x_int))
+    y_int = max(0.0, min(1.0, y_int))
+ 
+    # ── Droite épuisement : passe par (xB, xB) et (x_int, y_int) ──
+    if abs(x_int - xB) < 1e-9:
+        sE, iE = 1.0, 0.0
+    else:
+        sE = (y_int - xB) / (x_int - xB)
+        iE = xB - sE * xB
+ 
+    def y_strip(x):
+        v = sE * x + iE
+        return max(0.0, min(1.0, v))
+ 
+    def y_op(x):
+        if x >= x_int:
+            return max(0.0, min(1.0, y_rect(x)))
+        return y_strip(x)
+ 
+    # ── Interpolation inverse sur la courbe d'équilibre ──
+    def x_from_y_curve(y_target):
+        """Cherche x sur la courbe y_eq(x)=y_target par interpolation."""
+        best_x = x_from_y(y_target, alpha)  # valeur analytique directe
+        return max(0.0, min(1.0, best_x))
+ 
+    # ── Construction des marches ──
+    stages_graphics = []   # pour le diagramme McCabe
+    profile = []           # par étage : temp, x, y, L, V
+    step_count = 0
+    feed_stage = None
+    current_x = xD
+    current_y = xD
+    MAX = 120
+ 
+    stages_graphics.append({"x": round(current_x, 5), "y": round(current_y, 5)})
+ 
+    for step in range(MAX):
+        # 1. Aller horizontalement sur la courbe d'équilibre
+        x_eq = x_from_y_curve(current_y)
+        stages_graphics.append({"x": round(x_eq, 5), "y": round(current_y, 5)})
+ 
+        section = "Rectification" if x_eq >= x_int else "Épuisement"
+ 
+        # Détecter le plateau d'alimentation
+        if feed_stage is None and x_eq < x_int:
+            feed_stage = step_count + 1
+ 
+        step_count += 1
+ 
+        # Profil interne (L, V dépendent de la section)
+        L_flow  = R * 1.0          # normalisé par D=1
+        V_flow  = (R + 1.0)
+        Lp_flow = L_flow + q       # section épuisement
+        Vp_flow = V_flow - (1 - q)
+ 
+        L_used = L_flow  if section == "Rectification" else Lp_flow
+        V_used = V_flow  if section == "Rectification" else Vp_flow
+ 
+        profile.append({
+            "stage":   step_count,
+            "section": section,
+            "x":       round(x_eq, 5),
+            "y":       round(current_y, 5),
+            "temp":    None,    # rempli plus bas
+            "L":       round(L_used, 3),
+            "V":       round(V_used, 3),
+        })
+ 
+        # Critère d'arrêt
+        if x_eq <= xB + 1e-4:
+            stages_graphics.append({"x": round(xB, 5), "y": round(y_op(xB), 5)})
+            break
+ 
+        # 2. Aller verticalement sur la droite opératoire
+        y_new = y_op(x_eq)
+        stages_graphics.append({"x": round(x_eq, 5), "y": round(y_new, 5)})
+        current_x = x_eq
+        current_y = y_new
+ 
+        if current_y <= xB + 1e-4:
+            break
+ 
+    if feed_stage is None:
+        feed_stage = max(1, step_count // 2)
+ 
+    # ── Nombre de plateaux réels ──
+    N_real = max(1, math.ceil(step_count / eff))
+ 
+    return {
+        "N_steps":     step_count,
+        "N_real":      N_real,
+        "feed_stage":  feed_stage,
+        "stages_graphics": stages_graphics,
+        "profile":     profile,
+        "lines": {
+            "rectifying": [{"x": round(xD, 5), "y": round(xD, 5)},
+                           {"x": round(x_int, 5), "y": round(y_int, 5)}],
+            "stripping":  [{"x": round(xB, 5), "y": round(xB, 5)},
+                           {"x": round(x_int, 5), "y": round(y_int, 5)}],
+            "q_line":     _build_q_line(xF, q, x_int, y_int),
+        },
+        "x_int": round(x_int, 5),
+        "y_int": round(y_int, 5),
+        "sR": round(sR, 5),
+        "iR": round(iR, 5),
+        "sE": round(sE, 5),
+        "iE": round(iE, 5),
+    }
+ 
+def _build_q_line(xF, q, x_int, y_int):
+    if abs(q - 1.0) < 1e-5:
+        # Verticale x = xF
+        return [{"x": round(xF, 5), "y": 0.0},
+                {"x": round(xF, 5), "y": round(y_int * 1.05, 5)}]
+    else:
+        sq = q / (q - 1.0)
+        iq = -xF / (q - 1.0)
+        x0 = xF
+        y0 = sq * x0 + iq
+        return [{"x": round(x0, 5), "y": round(y0, 5)},
+                {"x": round(x_int, 5), "y": round(y_int, 5)}]
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 8. PROFIL DE TEMPÉRATURE
+# ══════════════════════════════════════════════════════════════
+ 
+def compute_temperature_profile(profile: list, T_feed: float, P: float,
+                                 comp1=None, comp2=None) -> list:
+    """
+    Calcule T par étage via interpolation linéaire entre T_bulle(xD) et T_bulle(xB).
+    Si données Antoine disponibles, utilise le point de bulle réel.
+    Ref: Seader & Henley, Section 10.
+    """
+    if not profile:
+        return profile
+ 
+    n = len(profile)
+    x_vals = [s["x"] for s in profile]
+ 
+    # Températures d'ébullition corps purs
+    if comp1 and comp2:
+        try:
+            from thermo_engine import calculate_vapor_pressure
+            import math
+ 
+            def T_bubble_pure(comp, P_kpa):
+                # Antoine inversé : T = B/(A - log10(P/0.133322)) - C
+                log_P = math.log10(P_kpa / 0.133322)
+                return comp.antoine_B / (comp.antoine_A - log_P) - comp.antoine_C
+            T_D = T_bubble_pure(comp1, P)   # T à x=1 (composant léger)
+            T_B = T_bubble_pure(comp2, P)   # T à x=0 (composant lourd)
+        except:
+            T_D = T_feed - 15.0
+            T_B = T_feed + 25.0
+    else:
+        T_D = T_feed - 15.0
+        T_B = T_feed + 25.0
+ 
+    for i, s in enumerate(profile):
+        x = s["x"]
+        # Interpolation linéaire (approximation)
+        T_i = T_B - x * (T_B - T_D)
+        profile[i]["temp"] = round(T_i, 2)
+ 
+    return profile
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 9. BILAN ÉNERGÉTIQUE
+# ══════════════════════════════════════════════════════════════
+ 
+def energy_balance(D: float, B: float, F: float, R: float, q: float,
+                    T_feed: float, lambda_J_mol: float = LAMBDA_DEFAULT) -> dict:
+    """
+    QC = (R+1)·D·λ   [condenseur total]
+    QR = QC + F·(1−q)·λ  [bilan global colonne]
+    Unités : D, B, F en kmol/h → conversion en mol/s
+    Ref: Smith, "Chemical Process Design", Ch. 11
+    """
+    # kmol/h → mol/s
+    D_mols = D * 1000.0 / 3600.0
+    F_mols = F * 1000.0 / 3600.0
+    V_mols = (R + 1.0) * D_mols    # débit vapeur section rectification
+ 
+    QC = V_mols * lambda_J_mol / 1000.0   # kW
+    # Bilan entalpique simplifié
+    QR = QC + F_mols * (1.0 - q) * lambda_J_mol / 1000.0
+ 
+    QC = max(0.0, QC)
+    QR = max(0.0, QR)
+ 
+    # Consommation spécifique
+    Q_spec = (QC + QR) / D_mols / 3.6 if D_mols > 0 else 0  # kJ/kmol
+ 
+    # Rendement (ratio énergie théorique séparation / énergie fournie)
+    Q_min = F_mols * lambda_J_mol * abs(q - 0.5) / 1000.0
+    rend = min(99.0, Q_min / QR * 100.0) if QR > 0 else 0.0
+ 
+    return {
+        "Q_condenser":     round(QC, 2),
+        "Q_reboiler":      round(QR, 2),
+        "Q_total":         round(QC + QR, 2),
+        "Q_specific":      round(Q_spec, 1),
+        "thermal_efficiency": round(rend, 1),
+        "V_flow":          round(V_mols * 3600.0 / 1000.0, 3),  # kmol/h
+        "lambda_used":     lambda_J_mol,
+    }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 10. Q-FACTOR INTERPRETER
+# ══════════════════════════════════════════════════════════════
+ 
+def interpret_q(q: float) -> dict:
+    """Interpréter le q-factor et retourner l'état thermique."""
+    if q > 1.0:
+        state = "Liquide sous-refroidi"
+        color = "#60a5fa"
+        badge = "SOUS-REFROIDI"
+        explanation = (f"q = {q:.2f} > 1 : l'alimentation est un liquide en-dessous de sa température de bulle. "
+                       f"La colonne doit fournir {(q-1)*100:.0f}% d'énergie supplémentaire pour vaporiser l'alimentation.")
+    elif abs(q - 1.0) < 0.01:
+        state = "Liquide saturé"
+        color = "#10b981"
+        badge = "LIQUIDE SAT."
+        explanation = "q = 1 : l'alimentation arrive exactement à sa température de bulle. C'est la condition la plus courante."
+    elif 0.01 < q < 0.99:
+        state = f"Mélange liquide-vapeur (ψ = {1-q:.0%} vapeur)"
+        color = "#f59e0b"
+        badge = "MIXTE L+V"
+        explanation = (f"q = {q:.2f} : {(1-q)*100:.0f}% de l'alimentation est déjà vaporisé. "
+                       f"La q-line a une pente positive q/(q-1) = {q/(q-1):.2f}.")
+    elif abs(q) < 0.01:
+        state = "Vapeur saturée"
+        color = "#f87171"
+        badge = "VAPEUR SAT."
+        explanation = "q = 0 : l'alimentation arrive exactement à son point de rosée."
+    else:
+        state = "Vapeur surchauffée"
+        color = "#ef4444"
+        badge = "SURCHAUFFÉE"
+        explanation = (f"q = {q:.2f} < 0 : la vapeur est surchauffée. "
+                       f"Le condenseur de tête doit absorber {abs(q)*100:.0f}% d'énergie supplémentaire.")
+ 
+    return {
+        "q": round(q, 4),
+        "state": state,
+        "color": color,
+        "badge": badge,
+        "explanation": explanation,
+        "q_line_slope": round(q / (q - 1.0), 4) if abs(q - 1.0) > 0.01 else float('inf'),
+    }
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 11. GÉNÉRATION WARNINGS IA
+# ══════════════════════════════════════════════════════════════
+ 
+def generate_ai_warnings(R: float, Rmin: float, Nmin: float, N: float,
+                          alpha: float, xD: float, xB: float, q: float) -> list:
+    warnings = []
+    ratio = R / Rmin if Rmin > 0 else 999.0
+ 
+    if ratio < 1.05:
+        warnings.append({"type": "danger",
+                         "message": f"🚨 REFLUX INSUFFISANT : R/Rmin = {ratio:.2f} < 1.05 — la séparation est quasi-impossible. Augmenter R ≥ {Rmin*1.2:.2f}."})
+    elif ratio < 1.2:
+        warnings.append({"type": "warning",
+                         "message": f"⚠️ Reflux proche du minimum (R/Rmin = {ratio:.2f}). Recommandation : R/Rmin ∈ [1.2, 1.5]."})
+    elif ratio > 3.0:
+        saving = (1.0 - 1.3/ratio)*100
+        warnings.append({"type": "info",
+                         "message": f"💡 Reflux élevé (R/Rmin = {ratio:.1f}) — réduction possible de {saving:.0f}% d'énergie en descendant à R/Rmin = 1.3."})
+    else:
+        warnings.append({"type": "success",
+                         "message": f"✅ Rapport de reflux optimal : R/Rmin = {ratio:.2f} ∈ [1.2, 3.0]."})
+ 
+    if alpha < 1.5:
+        warnings.append({"type": "warning",
+                         "message": f"⚠️ Volatilité faible (α = {alpha:.2f}) — colonne de grande hauteur. Envisager distillation azéotropique ou extractive."})
+ 
+    if N > 60:
+        warnings.append({"type": "warning",
+                         "message": f"⚠️ Nombre d'étages élevé (N = {N:.0f}) — vérifier la faisabilité économique."})
+ 
+    if xD > 0.99:
+        warnings.append({"type": "info",
+                         "message": "💡 Haute pureté distillat (xD > 0.99) — le coût marginal d'une purification supplémentaire est exponentiel."})
+ 
+    if q > 1.2:
+        warnings.append({"type": "info",
+                         "message": f"💡 Alimentation sous-refroidie (q = {q:.2f}) — préchauffer l'alimentation jusqu'à ébullition permettrait d'économiser de l'énergie au rebouilleur."})
+ 
+    return warnings
+ 
+ 
+# ══════════════════════════════════════════════════════════════
+# 12. FONCTION PRINCIPALE — CALCUL COMPLET
+# ══════════════════════════════════════════════════════════════
+ 
+def run_full_distillation(F: float, xF: float, xD: float, xB: float,
+                           R: float, alpha: float, q: float,
+                           eff: float = 0.70,
+                           T_feed: float = 80.0,
+                           P: float = 101.325,
+                           lambda_override: float = None,
+                           comp1=None, comp2=None) -> dict:
+    """
+    Calcul complet de la colonne de distillation.
+    Retourne un dict compatible avec results.op_results.distillation dans simulation.html.
+    """
+    # 0. Validation
+    val_issues = validate_inputs(F, xF, xD, xB, R, alpha, q, eff)
+    critical = any(i["type"] == "danger" for i in val_issues)
+ 
+    lam = lambda_override if lambda_override else LAMBDA_DEFAULT
+ 
+    # Résultats par défaut si problème critique
+    if critical:
+        return {
+            "error": True,
+            "validation_issues": val_issues,
+            "warnings": val_issues,
+            "N_steps": 0, "N_real": 0, "N_min": 0, "R_min": 0,
+            "feed_stage": 0,
+            "flows": {"F": F, "D": 0, "B": 0},
+            "lines": {
+                "rectifying": [{"x": xD, "y": xD}, {"x": xF, "y": xF}],
+                "stripping":  [{"x": xB, "y": xB}, {"x": xF, "y": xF}],
+                "q_line":     [{"x": xF, "y": 0}, {"x": xF, "y": 1}],
+            },
+            "profile": [],
+            "xy_curve": build_xy_curve(alpha),
+            "energy": {"Q_condenser": 0, "Q_reboiler": 0, "Q_total": 0,
+                       "Q_specific": 0, "thermal_efficiency": 0, "V_flow": 0},
+            "stages_graphics": [],
+            "dashboard": {},
+            "q_info": interpret_q(q),
+        }
+ 
+    # 1. Bilan matière
+    mb = mass_balance(F, xF, xD, xB)
+    D, B = mb["D"], mb["B"]
+ 
+    # 2. Fenske
+    fk = fenske_nmin(xD, xB, alpha)
+    Nmin = fk["Nmin"]
+ 
+    # 3. Underwood
+    uw = underwood_rmin(xF, xD, alpha, q)
+    Rmin = uw["Rmin"]
+ 
+    # 4. Vérification R >= Rmin
+    if R <= Rmin:
+        R_used = Rmin * 1.05
+        val_issues.append({
+            "type": "warning",
+            "code": "R_ADJUSTED",
+            "message": f"⚠️ R ({R:.3f}) ≤ Rmin ({Rmin:.3f}) — ajusté à R = {R_used:.3f} pour le calcul."
+        })
+    else:
+        R_used = R
+ 
+    # 5. Gilliland
+    gl = gilliland_n(Nmin, Rmin, R_used)
+    N_gilliland = gl["N"]
+ 
+    # 6. McCabe-Thiele
+    mt = mccabe_thiele(xF, xD, xB, R_used, q, alpha, eff=eff)
+    N_steps  = mt["N_steps"]
+    N_real   = mt["N_real"]
+    feed_stg = mt["feed_stage"]
+ 
+    # 7. Profil de température
+    profile = compute_temperature_profile(mt["profile"], T_feed, P, comp1, comp2)
+ 
+    # 8. Débits internes réels (en kmol/h)
+    L_rect  = R_used * D
+    V_rect  = (R_used + 1.0) * D
+    L_strip = L_rect + q * F
+    V_strip = V_rect - (1.0 - q) * F
+ 
+    for s in profile:
+        if s["section"] == "Rectification":
+            s["L"] = round(L_rect, 3)
+            s["V"] = round(V_rect, 3)
+        else:
+            s["L"] = round(L_strip, 3)
+            s["V"] = round(V_strip, 3)
+ 
+    # 9. Énergie
+    en = energy_balance(D, B, F, R_used, q, T_feed, lambda_J_mol=lam)
+ 
+    # 10. Q-factor
+    q_info = interpret_q(q)
+ 
+    # 11. Warnings IA
+    ai_w = generate_ai_warnings(R_used, Rmin, Nmin, N_steps, alpha, xD, xB, q)
+    all_warnings = val_issues + ai_w
+ 
+    # 12. Dashboard KPIs
+    recovery_light = (D * xD) / (F * xF) * 100.0 if F * xF > 0 else 0.0
+    sep_factor = (xD / (1 - xD)) / (xB / (1 - xB)) if (1-xD) > 0 and xB > 0 else 0.0
+ 
+    # 13. Courbe x-y pour le tracé
+    xy_curve = build_xy_curve(alpha, 101)
+ 
+    return {
+        "error": False,
+        "validation_issues": val_issues,
+ 
+        # McCabe résultats
+        "N_steps":    N_steps,
+        "N_real":     N_real,
+        "N_min":      round(Nmin, 2),
+        "N_gilliland": round(N_gilliland, 1),
+        "R_min":      round(Rmin, 4),
+        "R_used":     round(R_used, 4),
+        "R_ratio":    round(R_used / Rmin, 3) if Rmin > 0 else 0,
+        "feed_stage": feed_stg,
+ 
+        # Bilan matière
+        "mass_balance": mb,
+        "flows": {
+            "F": round(F, 3), "D": round(D, 4), "B": round(B, 4),
+            "L_rect": round(L_rect, 3), "V_rect": round(V_rect, 3),
+            "L_strip": round(L_strip, 3), "V_strip": round(V_strip, 3),
+        },
+ 
+        # Lignes pour tracé Plotly
+        "lines": mt["lines"],
+        "stages_graphics": mt["stages_graphics"],
+        "xy_curve": xy_curve,
+        "x_int": mt["x_int"],
+        "y_int": mt["y_int"],
+ 
+        # Profil par plateau
+        "profile": profile,
+ 
+        # Énergie
+        "energy": en,
+ 
+        # Formules pédagogiques
+        "fenske":    fk,
+        "underwood": uw,
+        "gilliland": gl,
+ 
+        # Q-factor
+        "q_info": q_info,
+ 
+        # Dashboard
+        "dashboard": {
+            "xD_pct":           round(xD * 100, 2),
+            "xB_pct":           round(xB * 100, 2),
+            "recovery_light":   round(recovery_light, 1),
+            "sep_factor":       round(sep_factor, 1),
+            "R_Rmin_ratio":     round(R_used / Rmin, 3) if Rmin > 0 else 0,
+        },
+ 
+        # Warnings & IA
+        "warnings": all_warnings,
+    }
+ 

@@ -6,9 +6,10 @@ import os
 import datetime
 import requests
 from functools import wraps
-
+from distillation_engine import run_full_distillation
 from models import db, Component, User, UsageStat, SavedSimulation
 import thermo_engine
+import absorption_engine
 import optimization_engine
 import diagnostic_engine
 import distillation_engine
@@ -18,7 +19,7 @@ app.config['SECRET_KEY'] = 'processinsight_super_secret_key'
 app.config['GEMINI_API_KEY'] = 'AIzaSyCbP2MShGCkj8pR8Z0v-3wAWeC0CAiXdGc'
 CORS(app)
 
-basedir = os.path.abspath(os.path.dirname(__name__))
+basedir = os.path.abspath(os.path.dirname(__file__))
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + os.path.join(basedir, 'thermo.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
@@ -37,31 +38,6 @@ def is_platform_admin(user):
         and user.username == ADMIN_USERNAME
         and bool(user.is_admin)
     )
-
-def resolve_distillation_q(form):
-    """Convertit les paramètres d'état thermique d'alimentation en facteur q."""
-    q_mode = form.get('dist_q_mode', 'direct')
-    if q_mode == 'state':
-        state = form.get('dist_q_state', 'liquid_sat')
-        if state == 'liquid_sub':
-            return 1.3
-        if state == 'liquid_sat':
-            return 1.0
-        if state == 'liq_vap':
-            return form.get('dist_q_liq_frac', 0.5, type=float)
-        if state == 'vap_sat':
-            return 0.0
-        if state == 'vap_super':
-            return -0.4
-    return form.get('dist_feed_q', form.get('feed_q', 1.0, type=float), type=float)
-
-
-def distillation_thermo_model(form, default_model):
-    model = form.get('dist_thermo_model', default_model)
-    if model in ('NRTL', 'Raoult'):
-        return model
-    return 'NRTL' if default_model != 'Ideal' else 'Raoult'
-
 
 def ensure_platform_admin():
     admin = User.query.filter_by(username=ADMIN_USERNAME).first()
@@ -97,7 +73,7 @@ def admin_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not is_platform_admin(current_user):
-            flash("AccÃ¨s refusÃ©.")
+            flash("Accès refusé.")
             return redirect(url_for('config_page'))
         return f(*args, **kwargs)
     return decorated_function
@@ -106,8 +82,8 @@ def admin_required(f):
 translations = {
     "fr": {
         "title": "Nouvelle Simulation", "history": "Mon Historique", "admin_panel": "Panel Admin", "logout": "Quitter",
-        "lang": "fr", "config": "Configuration du ProcÃ©dÃ©", "sim": "Simuler le ProcÃ©dÃ©",
-        "results": "RÃ©sultats IntÃ©graux", "profile": "Mon Profil"
+        "lang": "fr", "config": "Configuration du Procédé", "sim": "Simuler le Procédé",
+        "results": "Résultats Intégraux", "profile": "Mon Profil"
     }
 }
 
@@ -123,42 +99,7 @@ def inject_translations():
 
 with app.app_context():
     db.create_all()
-    from db_migrate import sync_component_catalog
-    sync_component_catalog()
     ensure_platform_admin()
-
-
-def resolve_extraction_solvent(comp1, comp2, form, temperature):
-    """
-    Résout le solvant pour l'extraction L-L : mode manuel (comp3) ou auto (moteur Hansen).
-    Retourne (comp3, selection_info dict).
-    """
-    from db_migrate import get_solvent_components
-    import solvent_engine
-
-    mode = form.get("ext_solvent_mode", "manual")
-    selection = {"mode": mode}
-
-    if mode == "auto":
-        candidates = get_solvent_components()
-        best = solvent_engine.select_best_solvent(comp1, comp2, candidates, temperature)
-        if not best:
-            selection["error"] = "Aucun solvant candidat dans la base."
-            return None, selection
-        comp3 = Component.query.get(best["id"])
-        selection.update(best)
-        selection["auto_selected"] = True
-        return comp3, selection
-
-    comp3_id = form.get("comp3_id") or form.get("ext_solvent_id")
-    if not comp3_id:
-        return None, selection
-    comp3 = Component.query.get(int(comp3_id))
-    if comp3:
-        ev = solvent_engine.evaluate_solvent(comp1, comp2, comp3, temperature)
-        selection.update(ev)
-        selection["auto_selected"] = False
-    return comp3, selection
 
 # --- ROUTES ---
 
@@ -168,7 +109,7 @@ def login():
         user = User.query.filter_by(username=request.form.get('username')).first()
         if user and check_password_hash(user.password_hash, request.form.get('password')):
             if not user.is_verified:
-                flash("Veuillez vÃ©rifier votre adresse email avant de vous connecter.")
+                flash("Veuillez vérifier votre adresse email avant de vous connecter.")
                 return redirect(url_for('login'))
                 
             login_user(user)
@@ -177,7 +118,7 @@ def login():
             ip = request.remote_addr
             country = "Local/Unknown"
             try:
-                # Appel API externe pour gÃ©olocalisation (ip-api.com est gratuit et sans clÃ©)
+                # Appel API externe pour géolocalisation (ip-api.com est gratuit et sans clé)
                 geo_resp = requests.get(f"http://ip-api.com/json/{ip}", timeout=2).json()
                 if geo_resp.get('status') == 'success':
                     country = geo_resp.get('country', 'Unknown')
@@ -198,7 +139,7 @@ def register():
         email = request.form.get('email')
         
         if User.query.filter_by(username=username).first():
-            flash("Ce nom d'utilisateur existe dÃ©jÃ .")
+            flash("Ce nom d'utilisateur existe déjà.")
             return redirect(url_for('register'))
             
         import re
@@ -208,7 +149,7 @@ def register():
             return redirect(url_for('register'))
             
         if User.query.filter_by(email=email).first():
-            flash("Cette adresse email est dÃ©jÃ  utilisÃ©e.")
+            flash("Cette adresse email est déjà utilisée.")
             return redirect(url_for('register'))
             
         hashed_pw = generate_password_hash(request.form.get('password'), method='pbkdf2:sha256')
@@ -239,7 +180,7 @@ def register():
             
         print(f"LOCAL VERIFICATION LINK FOR {username}: http://127.0.0.1:5000/verify/{v_token}")
         
-        flash("Inscription rÃ©ussie ! Votre compte a Ã©tÃ© automatiquement activÃ© (environnement local).")
+        flash("Inscription réussie ! Votre compte a été automatiquement activé (environnement local).")
         return redirect(url_for('login'))
     return render_template('register.html')
 
@@ -272,9 +213,9 @@ def contact():
 
     from mail_helper import send_contact_email
     if send_contact_email(name, email, subject, message):
-        flash("Message envoyÃ© avec succÃ¨s ! Notre Ã©quipe vous contactera sous 24h.")
+        flash("Message envoyé avec succès ! Notre équipe vous contactera sous 24h.")
     else:
-        flash("Erreur lors de l'envoi du message. Veuillez rÃ©essayer.")
+        flash("Erreur lors de l'envoi du message. Veuillez réessayer.")
 
     return redirect(url_for('index') + '#contact-section')
 
@@ -292,11 +233,10 @@ def config_page():
         
     if not selected:
         return redirect(url_for('select_page'))
+    selected = [selected[0]]
         
-    from db_migrate import get_solvent_components
     return render_template('config.html', 
-                           components=Component.query.all(),
-                           solvents=get_solvent_components(),
+                           components=Component.query.all(), 
                            user=current_user, 
                            selected_processes=selected)
 
@@ -306,34 +246,15 @@ def load_sim(sim_id):
     from models import SavedSimulation
     sim = SavedSimulation.query.get_or_404(sim_id)
     if sim.user_id != current_user.id:
-        flash("AccÃ¨s refusÃ©.")
+        flash("Accès refusé.")
         return redirect(url_for('history_page'))
-    from db_migrate import get_solvent_components
-    return render_template('config.html', components=Component.query.all(),
-                           solvents=get_solvent_components(), user=current_user, sim=sim)
+    return render_template('config.html', components=Component.query.all(), user=current_user, sim=sim)
 
 @app.route('/simulate', methods=['GET', 'POST'])
 @login_required
 def simulate_page():
     if request.method == 'GET': return redirect(url_for('config_page'))
     
-    comp1 = Component.query.get(request.form.get('comp1_id', type=int))
-    comp2 = Component.query.get(request.form.get('comp2_id', type=int))
-    T = request.form.get('temperature', 80.0, type=float)
-    process_types_preview = request.form.getlist('process_types')
-    solvent_selection = None
-    comp3_id = request.form.get('comp3_id')
-    comp3 = Component.query.get(int(comp3_id)) if comp3_id else None
-
-    if 'extraction' in process_types_preview:
-        comp3, solvent_selection = resolve_extraction_solvent(comp1, comp2, request.form, T)
-        if not comp3:
-            flash("Extraction L-L : choisissez un solvant ou activez la sélection automatique.")
-            return redirect(url_for('config_page'))
-    
-    P_sys = request.form.get('pressure', 101.325, type=float)
-    x1 = request.form.get('x1', 0.5, type=float)
-    x2 = request.form.get('x2', None, type=float)
     process_types = request.form.getlist('process_types')
     if not process_types:
         p_single = request.form.get('process_type')
@@ -341,212 +262,161 @@ def simulate_page():
             process_types = [p_single]
         else:
             return redirect(url_for('config_page'))
-            
+    absorption_only = len(process_types) == 1 and process_types[0] == 'absorption'
+
+    comp1 = None
+    comp2 = None
+    comp3 = None
+    if not absorption_only:
+        comp1 = Component.query.get(request.form.get('comp1_id', type=int))
+        comp2 = Component.query.get(request.form.get('comp2_id', type=int))
+        comp3_id = request.form.get('comp3_id')
+        comp3 = Component.query.get(int(comp3_id)) if comp3_id else None
+
+    T = request.form.get('temperature', 80.0, type=float)
+    P_sys = request.form.get('pressure', 101.325, type=float)
+    x1 = request.form.get('x1', 0.5, type=float)
+    x2 = request.form.get('x2', None, type=float)
     mode_compare = request.form.get('mode_compare')
 
-    model_data = thermo_engine.auto_select_model(T, P_sys, comp1, comp2, comp3, mode=mode_compare)
-    model_used = model_data["model"]
-    model_explanation = model_data["explanation"]
+    absorption_only = len(process_types) == 1 and process_types[0] == 'absorption'
+    if absorption_only:
+        model_used = 'absorption_packed'
+        model_explanation = 'Mode absorption seule, utilisation des paramètres dédiés gaz/liquide.'
+        data = {
+            "K1": request.form.get('abs_m', 1.5, type=float),
+            "P_bubble": None,
+            "y1": None,
+        }
+        insights = {}
+    else:
+        model_data = thermo_engine.auto_select_model(T, P_sys, comp1, comp2, comp3, mode=mode_compare)
+        model_used = model_data["model"]
+        model_explanation = model_data["explanation"]
+        # Nouveau moteur scientifique intégral
+        data = thermo_engine.calculate_science_matrices(model_used, x1, T, P_sys, comp1, comp2, comp3, x2=x2)
+        insights = optimization_engine.get_insights(data["y1"], x1, T, P_sys, comp1, data["P_bubble"])
     
-    # Nouveau moteur scientifique intÃ©gral
-    data = thermo_engine.calculate_science_matrices(model_used, x1, T, P_sys, comp1, comp2, comp3, x2=x2)
-    insights = optimization_engine.get_insights(data["y1"], x1, T, P_sys, comp1, data["P_bubble"])
-    
-    import process_io
-
     op_results = {}
     for p_type in process_types:
         if p_type == 'distillation':
-            feed_q = resolve_distillation_q(request.form)
-            thermo_model = distillation_thermo_model(request.form, model_used)
-            dist_in = process_io.parse_distillation_inputs(
-                request.form, comp1, comp2, T, P_sys, x1, feed_q, thermo_model
+            x_d = request.form.get('dist_x_d', request.form.get('x_d', 0.95, type=float), type=float)
+            x_b = request.form.get('dist_x_b', request.form.get('x_b', 0.05, type=float), type=float)
+            reflux = request.form.get('dist_reflux', request.form.get('reflux', 1.5, type=float), type=float)
+            feed_q = request.form.get('dist_feed_q', request.form.get('feed_q', 1.0, type=float), type=float)
+            dist_flow_f = request.form.get('dist_flow_f', 100.0, type=float)
+            
+            # Utiliser le nouveau moteur de distillation avancé
+            mccabe = distillation_engine.calculate_distillation_advanced(
+                F_flow=dist_flow_f, x_f=x1, x_d=x_d, x_b=x_b, R=reflux, q=feed_q,
+                P_kpa=P_sys, comp1=comp1, comp2=comp2, model_type=model_used,
+                tray_eff=0.75
             )
-            dist_result = distillation_engine.calculate_distillation_advanced(
-                dist_in["F_kmol_h"], dist_in["x_feed"], dist_in["xD"], dist_in["xB"],
-                dist_in["R"], dist_in["q"], P_sys,
-                comp1, comp2, model_type=thermo_model, tray_eff=dist_in["tray_efficiency"]
-            )
-            if dist_result.get('success'):
-                dist_result['q_info'] = distillation_engine.calculate_q_properties(
-                    feed_q, x1, comp1, comp2, P_sys, thermo_model
+            
+            # Ajouter les infos de qualité q
+            if mccabe.get("success"):
+                mccabe["q_info"] = distillation_engine.calculate_q_properties(
+                    feed_q, x1, comp1, comp2, P_sys, model_used
                 )
-            else:
-                insights.append({
-                    'type': 'warning',
-                    'message': dist_result.get('error', 'Simulation distillation impossible.')
-                })
-                dist_result = thermo_engine.calculate_mccabe_thiele(
-                    x1, dist_in["xD"], dist_in["xB"], dist_in["R"], feed_q,
-                    data['diagrams']['xy'], F_flow=dist_in["F_kmol_h"]
-                )
-            op_results['distillation'] = process_io.attach_process_result(
-                dist_result, dist_in, process_io.distillation_outputs(dist_result)
-            )
+            
+            op_results["distillation"] = mccabe
+            op_results["mccabe"] = mccabe  # diagnostics compatibility
+
         elif p_type == 'pump':
-            pump_in = process_io.parse_pump_inputs(request.form, P_sys, comp1)
-            raw = thermo_engine.calculate_pump(
-                pump_in["flow_m3_h"], pump_in["P_in_kPa"],
-                pump_in["P_out_kPa"], pump_in["efficiency"]
-            )
-            op_results["pump"] = process_io.attach_process_result(
-                raw, pump_in, process_io.pump_outputs(raw)
-            )
+            flow = request.form.get('pump_flow_rate', request.form.get('flow_rate', 10.0, type=float), type=float)
+            p_out = request.form.get('pump_p_out', request.form.get('p_out', P_sys + 100, type=float), type=float)
+            eff = request.form.get('pump_efficiency', request.form.get('efficiency', 0.75, type=float), type=float)
+            op_results["pump"] = thermo_engine.calculate_pump(flow, P_sys, p_out, eff)
         elif p_type == 'compressor':
-            comp_in = process_io.parse_compressor_inputs(request.form, P_sys, comp1, T)
-            raw = thermo_engine.calculate_compressor(
-                comp_in["flow_m3_h"], comp_in["T_in_C"],
-                comp_in["P_in_kPa"], comp_in["P_out_kPa"], comp_in["efficiency"]
-            )
-            op_results["compressor"] = process_io.attach_process_result(
-                raw, comp_in, process_io.compressor_outputs(raw)
-            )
+            flow = request.form.get('comp_flow_rate', request.form.get('flow_rate', 100.0, type=float), type=float)
+            p_out = request.form.get('comp_p_out', request.form.get('p_out', P_sys + 500, type=float), type=float)
+            eff = request.form.get('comp_efficiency', request.form.get('efficiency', 0.75, type=float), type=float)
+            op_results["compressor"] = thermo_engine.calculate_compressor(flow, T, P_sys, p_out, eff)
         elif p_type == 'heat_exchanger':
-            hex_in = process_io.parse_hex_inputs(request.form)
-            raw = process_io.run_hex(hex_in)
-            op_results["heat_exchanger"] = process_io.attach_process_result(
-                raw, hex_in, process_io.hex_outputs(raw)
-            )
+            flow = request.form.get('hex_flow_rate', request.form.get('flow_rate', 1000.0, type=float), type=float)
+            t_out = request.form.get('hex_t_out', request.form.get('t_out', T + 40, type=float), type=float)
+            cp = request.form.get('hex_cp', request.form.get('cp', 2.0, type=float), type=float)
+            op_results["heat_exchanger"] = thermo_engine.calculate_heat_exchanger(flow, cp, T, t_out)
         elif p_type == 'extraction':
-            import extraction_engine
-            import solvent_engine
-            ext_inputs = {
-                "F": request.form.get('ext_flow_l', 100.0, type=float),
-                "S": request.form.get('ext_flow_v', 150.0, type=float),
-                "xF": request.form.get('ext_xf', 0.15, type=float),
-                "xR": request.form.get('ext_xn', 0.02, type=float),
-                "yS": request.form.get('ext_ys', 0.0, type=float),
-                "K_manual": request.form.get('ext_K', 0.0, type=float),
-                "process_type": request.form.get('ext_process_type', 'counter_current'),
-                "solute": comp1.name if comp1 else "",
-                "diluant": comp2.name if comp2 else "",
-                "solvant": comp3.name if comp3 else "",
-            }
-            L = ext_inputs["F"]
-            V = ext_inputs["S"]
-            xn = ext_inputs["xR"]
-            ys = ext_inputs["yS"]
-            xf = ext_inputs["xF"]
-            K = ext_inputs["K_manual"]
-            process_type = ext_inputs["process_type"]
-            if K < 0.1 and solvent_selection and solvent_selection.get("k_estimated"):
-                K = solvent_selection["k_estimated"]
-            elif K < 0.1 and comp3:
-                K = solvent_engine.estimate_partition_coefficient(comp1, comp2, comp3, T)
-            ext_raw = extraction_engine.calculate_ll_extraction(
-                xf, xn, ys, L, V, K,
-                process_type=process_type,
-                thermo_K=None,
-            )
-            ext_out = {
-                "n_stages": ext_raw.get("n_stages"),
-                "n_kremser": ext_raw.get("n_kremser"),
-                "yield_pct": ext_raw.get("yield_pct"),
-                "K": ext_raw.get("K"),
-                "flows": ext_raw.get("flows"),
-                "success": ext_raw.get("success"),
-            }
-            op_results["extraction"] = process_io.attach_process_result(
-                ext_raw, ext_inputs, ext_out
-            )
-            op_results["extraction"]["K_source"] = (
-                "manuel" if ext_inputs["K_manual"] >= 0.1 else "solvant/Hansen"
-            )
-            if solvent_selection:
-                op_results["extraction"]["solvent_selection"] = solvent_selection
+            L = request.form.get('ext_flow_l', 100.0, type=float)
+            V = request.form.get('ext_flow_v', 150.0, type=float)
+            xn = request.form.get('ext_xn', 0.02, type=float)
+            ys = request.form.get('ext_ys', 0.0, type=float)
+            K = data.get("K1", 1.5)
+            if K < 0.1: K = 1.5
+            op_results["extraction"] = thermo_engine.calculate_lle_stages(x1, xn, ys, V, L, K)
         elif p_type == 'absorption':
-            import absorption_engine
-            abs_T_gas = request.form.get('abs_T_gas', T, type=float)
-            abs_T_liq = request.form.get('abs_T_liq', T - 5, type=float)
-            abs_inputs = {
-                "G": request.form.get('abs_flow_g', 1000.0, type=float),
-                "L": request.form.get('abs_flow_l', 1500.0, type=float),
-                "y_in": request.form.get('abs_y_in', 0.05, type=float),
-                "y_out": request.form.get('abs_y_out', 0.005, type=float),
-                "x_in": request.form.get('abs_x_in', 0.0, type=float),
-                "m_manual": request.form.get('abs_m', 0.0, type=float),
-                "column_type": request.form.get('abs_column_type', 'tray'),
-                "absorption_type": request.form.get('abs_type', 'physical'),
-                "flow_direction": request.form.get('abs_flow_direction', 'counter_current'),
-                "T_gas_C": abs_T_gas,
-                "T_liq_C": abs_T_liq,
-                "hetp": request.form.get('abs_hetp', 0.5, type=float),
-                "tray_eff": request.form.get('abs_tray_eff', 0.65, type=float),
-                "solute_gaz": comp1.name if comp1 else "",
-                "absorbant_liquide": comp2.name if comp2 else "",
-            }
-            m = abs_inputs["m_manual"]
-            if m < 0.1:
-                m = absorption_engine.estimate_m_from_components(
-                    comp1, comp2, T_c=0.5 * (abs_T_gas + abs_T_liq)
-                )
-            abs_raw = absorption_engine.calculate_gas_absorption(
-                abs_inputs["y_in"],
-                abs_inputs["y_out"],
-                abs_inputs["x_in"],
-                abs_inputs["G"],
-                abs_inputs["L"],
-                m,
-                column_type=abs_inputs["column_type"],
-                absorption_type=abs_inputs["absorption_type"],
-                flow_direction=abs_inputs["flow_direction"],
-                T_gas_C=abs_inputs["T_gas_C"],
-                T_liq_C=abs_inputs["T_liq_C"],
-                P_kpa=P_sys,
-                hetp=abs_inputs["hetp"],
-                tray_efficiency=abs_inputs["tray_eff"],
-                rho_l=request.form.get('abs_rho_l', 1000.0, type=float),
-                mu_l=request.form.get('abs_mu_l', 0.001, type=float),
-                MW_l=request.form.get('abs_MW_l', 18.0, type=float),
-                column_d=request.form.get('abs_column_d', 0.6, type=float),
-                thermo_m=None,
-            )
-            abs_out = {
-                "n_stages": abs_raw.get("n_stages"),
-                "yield_pct": abs_raw.get("yield_pct"),
-                "Z_m": abs_raw.get("Z"),
-                "A": abs_raw.get("A"),
-                "x_out": abs_raw.get("x_out"),
-                "m": abs_raw.get("m"),
-                "success": abs_raw.get("success"),
-            }
-            op_results["absorption"] = process_io.attach_process_result(
-                abs_raw, abs_inputs, abs_out
-            )
-            op_results["absorption"]["m_source"] = (
-                "manuel" if abs_inputs["m_manual"] >= 0.1 else "Henry estimé (soluté/absorbant)"
+            y_in = request.form.get('abs_y_in', 0.05, type=float)
+            y_out = request.form.get('abs_y_out', 0.005, type=float)
+            x_in = request.form.get('abs_x_in', 0.0, type=float)
+            G = request.form.get('abs_flow_g', 1000.0, type=float)
+            L = request.form.get('abs_flow_l', 1500.0, type=float)
+            abs_type = request.form.get('abs_type', 'physical')
+            flow_direction = request.form.get('abs_flow_direction', 'counter_current')
+            T_gas = request.form.get('abs_T_gas', 40.0, type=float)
+            T_liq = request.form.get('abs_T_liq', 25.0, type=float)
+            abs_m = request.form.get('abs_m', 1.5, type=float)
+            rho_l = request.form.get('abs_rho_l', 1000.0, type=float)
+            mu_l = request.form.get('abs_mu_l', 0.001, type=float)
+            MW_l = request.form.get('abs_MW_l', 18.0, type=float)
+            column_d = request.form.get('abs_column_d', 0.6, type=float)
+            hetp = request.form.get('abs_hetp', 0.5, type=float)
+            tray_eff = request.form.get('abs_tray_eff', 0.65, type=float)
+            op_results["absorption"] = absorption_engine.calculate_gas_absorption(
+                y_in,
+                y_out,
+                x_in,
+                G,
+                L,
+                abs_m,
+                column_type="packed",
+                absorption_type=abs_type,
+                flow_direction=flow_direction,
+                T_gas_C=T_gas,
+                T_liq_C=T_liq,
+                hetp=hetp,
+                tray_efficiency=tray_eff,
+                rho_l=rho_l,
+                mu_l=mu_l,
+                MW_l=MW_l,
+                column_d=column_d,
             )
         elif p_type == 'flash':
-            flash_in = process_io.parse_flash_inputs(request.form, T, P_sys, x1, comp1, comp2)
-            flash_raw = process_io.run_flash(flash_in)
-            op_results["flash"] = process_io.attach_process_result(
-                flash_raw, flash_in, {
-                    "psi": flash_raw["psi"],
-                    "flow_v_pct": flash_raw["flow_v_pct"],
-                    "flow_l_pct": flash_raw["flow_l_pct"],
-                    "P_flash_kPa": flash_raw["p_flash"],
-                    "T_flash_C": flash_raw["t_flash"],
-                }
-            )
+            psi = request.form.get('flash_psi', 0.5, type=float)
+            dp = request.form.get('flash_dp', 0.0, type=float)
+            op_results["flash"] = {
+                "psi": psi,
+                "dp": dp,
+                "t_flash": T,
+                "p_flash": P_sys - dp,
+                "flow_v": round(psi * 100, 1),
+                "flow_l": round((1 - psi) * 100, 1)
+            }
 
     data["equilibrium"] = {"P_sys": P_sys}
     
     # --- DIAGNOSTIC IA ---
-    # On structure les inputs et rÃ©sultats pour le moteur
+    # On structure les inputs et résultats pour le moteur
     diag_inputs = dict(request.form)
+    # Composants par défaut pour absorption seule
+    result_components = []
+    if comp1 and comp2:
+        result_components = [comp1.name, comp2.name] + ([comp3.name] if comp3 else [])
+    elif absorption_only:
+        result_components = ["Gaz absorbé", "Liquide absorbant"]
+
     # L'objet results principal
     results = {
         "process_types": process_types,
         "mode_compare": mode_compare,
         "is_ternary": bool(comp3),
-        "components": [comp1.name, comp2.name] + ([comp3.name] if comp3 else []),
+        "components": result_components,
         "model_used": model_used,
         "model_explanation": model_explanation,
         "data": data,
         "op_results": op_results,
         "insights": insights,
-        "equilibrium": {"T": T, "P_sys": P_sys},
-        "solvent_selection": solvent_selection,
+        "equilibrium": {"T": T, "P_sys": P_sys}
     }
     
     # On appelle le moteur
@@ -567,15 +437,15 @@ def simulate_page():
         new_sim = SavedSimulation(
             user_id=current_user.id,
             process_type=",".join(process_types),
-            comp1_name=comp1.name,
-            comp2_name=comp2.name,
+            comp1_name=comp1.name if comp1 else None,
+            comp2_name=comp2.name if comp2 else None,
             comp3_name=comp3.name if comp3 else None,
             temperature=T,
             pressure=P_sys,
             x1=x1,
             model_used=model_used,
-            p_bubble=data["P_bubble"],
-            y1=data["y1"]
+            p_bubble=data.get("P_bubble"),
+            y1=data.get("y1")
         )
         db.session.add(new_sim)
         db.session.commit()
@@ -584,6 +454,135 @@ def simulate_page():
         print(f"Erreur lors de la sauvegarde automatique : {e}")
 
     return render_template('simulation.html', results=results, user=current_user)
+
+@app.route('/distillation', methods=['GET', 'POST'])
+@login_required
+def distillation_advanced_page():
+    components = Component.query.all()
+    results = None
+    inputs = {
+        "comp1_id": 6,  # Éthanol (default volatil)
+        "comp2_id": 5,  # Eau (default lourd)
+        "F_flow": 100.0,
+        "x_f": 0.40,
+        "x_d": 0.85,
+        "x_b": 0.05,
+        "reflux_R": 2.0,
+        "q_val": 1.0,
+        "q_mode": "state",
+        "q_state": "liquid_sat",
+        "q_liq_frac": 0.5,
+        "q_direct": 1.0,
+        "pressure": 101.325,
+        "thermo_model": "NRTL",
+        "tray_efficiency": 0.75,
+        "condenser_type": "total",
+        "reboiler_type": "partial"
+    }
+    
+    if request.method == 'POST':
+        # Extraction des inputs du formulaire
+        comp1_id = request.form.get('comp1_id', 6, type=int)
+        comp2_id = request.form.get('comp2_id', 5, type=int)
+        F_flow = request.form.get('F_flow', 100.0, type=float)
+        x_f = request.form.get('x_f', 0.40, type=float)
+        x_d = request.form.get('x_d', 0.85, type=float)
+        x_b = request.form.get('x_b', 0.05, type=float)
+        reflux_R = request.form.get('reflux_R', 2.0, type=float)
+        
+        # Qualité d'alimentation (q-factor)
+        q_mode = request.form.get('q_mode', 'state')
+        q_state = request.form.get('q_state', 'liquid_sat')
+        q_liq_frac = request.form.get('q_liq_frac', 0.5, type=float)
+        q_direct = request.form.get('q_direct', 1.0, type=float)
+        
+        if q_mode == 'direct':
+            q_val = q_direct
+        else:
+            state_map = {
+                "liquid_sub": 1.3,
+                "liquid_sat": 1.0,
+                "liq_vap": q_liq_frac,
+                "vap_sat": 0.0,
+                "vap_super": -0.4
+            }
+            q_val = state_map.get(q_state, 1.0)
+            
+        pressure = request.form.get('pressure', 101.325, type=float)
+        thermo_model = request.form.get('thermo_model', 'NRTL')
+        tray_efficiency = request.form.get('tray_efficiency', 0.75, type=float)
+        condenser_type = request.form.get('condenser_type', 'total')
+        reboiler_type = request.form.get('reboiler_type', 'partial')
+        
+        # Conserver les valeurs de formulaire pour l'affichage (sticky)
+        inputs.update({
+            "comp1_id": comp1_id,
+            "comp2_id": comp2_id,
+            "F_flow": F_flow,
+            "x_f": x_f,
+            "x_d": x_d,
+            "x_b": x_b,
+            "reflux_R": reflux_R,
+            "q_val": q_val,
+            "q_mode": q_mode,
+            "q_state": q_state,
+            "q_liq_frac": q_liq_frac,
+            "q_direct": q_direct,
+            "pressure": pressure,
+            "thermo_model": thermo_model,
+            "tray_efficiency": tray_efficiency,
+            "condenser_type": condenser_type,
+            "reboiler_type": reboiler_type
+        })
+        
+        comp1 = Component.query.get(comp1_id)
+        comp2 = Component.query.get(comp2_id)
+        
+        if comp1 and comp2:
+            results = distillation_engine.calculate_distillation_advanced(
+                F_flow=F_flow, x_f=x_f, x_d=x_d, x_b=x_b, R=reflux_R, q=q_val,
+                P_kpa=pressure, comp1=comp1, comp2=comp2, model_type=thermo_model,
+                tray_eff=tray_efficiency
+            )
+            
+            if results.get("success"):
+                results["comp1"] = comp1
+                results["comp2"] = comp2
+                results["q_info"] = distillation_engine.calculate_q_properties(
+                    q_val, x_f, comp1, comp2, pressure, thermo_model
+                )
+                
+                # Sauvegarde automatique en base
+                try:
+                    new_sim = SavedSimulation(
+                        user_id=current_user.id,
+                        process_type="distillation_pro",
+                        comp1_name=comp1.name,
+                        comp2_name=comp2.name,
+                        temperature=results["q_info"]["temperature"],
+                        pressure=pressure,
+                        x1=x_f,
+                        model_used=thermo_model,
+                        p_bubble=pressure,
+                        y1=x_d
+                    )
+                    db.session.add(new_sim)
+                    db.session.commit()
+                except Exception as e:
+                    db.session.rollback()
+                    print(f"Erreur d'auto-sauvegarde distillation_pro: {e}")
+            else:
+                flash(results.get("error", "Erreur lors de la simulation."))
+                results = None
+                
+    return render_template(
+        'distillation_advanced.html',
+        components=components,
+        inputs=inputs,
+        results=results,
+        user=current_user
+    )
+
 
 @app.route('/save_simulation', methods=['POST'])
 @login_required
@@ -597,7 +596,7 @@ def save_simulation():
     )
     db.session.add(sim)
     db.session.commit()
-    flash("Simulation enregistrÃ©e !")
+    flash("Simulation enregistrée !")
     return redirect(url_for('history_page'))
 
 @app.route('/history')
@@ -622,7 +621,7 @@ def profile_page():
             current_user.password_hash = generate_password_hash(new_password, method='pbkdf2:sha256')
             
         db.session.commit()
-        flash("Profil mis Ã  jour avec succÃ¨s !")
+        flash("Profil mis à jour avec succès !")
         return redirect(url_for('profile_page'))
         
     return render_template('profile.html', user=current_user)
@@ -634,9 +633,9 @@ def verify_email(token):
         user.is_verified = True
         user.verification_token = None
         db.session.commit()
-        flash("Votre compte a Ã©tÃ© vÃ©rifiÃ© avec succÃ¨s ! Vous pouvez maintenant vous connecter.")
+        flash("Votre compte a été vérifié avec succès ! Vous pouvez maintenant vous connecter.")
     else:
-        flash("Lien de vÃ©rification invalide ou expirÃ©.")
+        flash("Lien de vérification invalide ou expiré.")
     return redirect(url_for('login'))
 
 @app.route('/forgot_password', methods=['GET', 'POST'])
@@ -652,11 +651,11 @@ def forgot_password():
             db.session.commit()
             
             if send_reset_email(email, token):
-                flash("Un email de rÃ©initialisation de mot de passe a Ã©tÃ© envoyÃ©.")
+                flash("Un email de réinitialisation de mot de passe a été envoyé.")
             else:
-                flash("Erreur lors de l'envoi de l'email. Veuillez rÃ©essayer.")
+                flash("Erreur lors de l'envoi de l'email. Veuillez réessayer.")
         else:
-            flash("Cette adresse email n'est pas enregistrÃ©e.")
+            flash("Cette adresse email n'est pas enregistrée.")
         return redirect(url_for('forgot_password'))
     return render_template('forgot_password.html')
 
@@ -664,7 +663,7 @@ def forgot_password():
 def reset_password(token):
     user = User.query.filter_by(reset_token=token).first()
     if not user:
-        flash("Lien de rÃ©initialisation invalide ou expirÃ©.")
+        flash("Lien de réinitialisation invalide ou expiré.")
         return redirect(url_for('login'))
         
     if request.method == 'POST':
@@ -678,42 +677,65 @@ def reset_password(token):
         user.password_hash = generate_password_hash(password, method='pbkdf2:sha256')
         user.reset_token = None
         db.session.commit()
-        flash("Votre mot de passe a Ã©tÃ© rÃ©initialisÃ©. Vous pouvez maintenant vous connecter.")
+        flash("Votre mot de passe a été réinitialisé. Vous pouvez maintenant vous connecter.")
         return redirect(url_for('login'))
         
     return render_template('reset_password.html', token=token)
 
 
-# --- SOLVENT SUGGESTION API (Hansen + sélectivité L-L) ---
+# --- SOLVENT SUGGESTION API ---
 @app.route('/api/suggest_solvent', methods=['POST'])
 @login_required
 def suggest_solvent():
-    import solvent_engine
-    from db_migrate import get_solvent_components
-
-    data = request.json or {}
+    data = request.json
     comp1_id = data.get('comp1_id')
     comp2_id = data.get('comp2_id')
-    temperature = float(data.get('temperature', 25))
-
+    
     if not comp1_id or not comp2_id:
         return jsonify({"error": "Composants manquants"}), 400
-
+        
     comp1 = Component.query.get(comp1_id)
     comp2 = Component.query.get(comp2_id)
+    
     if not comp1 or not comp2:
         return jsonify({"error": "Composants non trouvés"}), 404
-
-    candidates = get_solvent_components()
-    suggestions = solvent_engine.rank_solvents(comp1, comp2, candidates, temperature, top_n=5)
-    best = suggestions[0] if suggestions else None
-
-    return jsonify({
-        "suggestions": suggestions,
-        "best": best,
-        "solute": comp1.name,
-        "diluent": comp2.name,
-    })
+        
+    potential_solvents = Component.query.filter(
+        Component.id != comp1_id, 
+        Component.id != comp2_id
+    ).all()
+    
+    suggestions = []
+    for s in potential_solvents:
+        score = 0
+        reason = []
+        
+        # Affinité avec le soluté
+        if s.polarity == comp1.polarity:
+            score += 2
+            reason.append(f"Forte affinité avec le soluté ({comp1.name}) car tous deux sont {s.polarity}s.")
+        else:
+            reason.append(f"Faible affinité avec le soluté (polarités différentes).")
+            
+        # Répulsion avec le diluant
+        if s.polarity != comp2.polarity:
+            score += 1
+            reason.append(f"Faible miscibilité avec le diluant ({comp2.name}), ce qui est idéal pour créer deux phases distinctes.")
+        else:
+            reason.append(f"Risque de miscibilité avec le diluant (mêmes polarités).")
+            
+        if score >= 2:
+            suggestions.append({
+                "id": s.id, 
+                "name": s.name, 
+                "score": score,
+                "reason": " ".join(reason)
+            })
+            
+    # Trier par score décroissant
+    suggestions.sort(key=lambda x: x['score'], reverse=True)
+    
+    return jsonify({"suggestions": suggestions[:3]})
 
 # --- ROUTE IA COPILOT ---
 from agent_ai import ProcessInsightCopilot
@@ -744,13 +766,13 @@ def admin_dashboard():
     all_stats = UsageStat.query.order_by(UsageStat.login_time.desc()).all()
     all_sims = SavedSimulation.query.order_by(SavedSimulation.saved_at.desc()).all()
     
-    # Calcul des statistiques simplifiÃ©es
+    # Calcul des statistiques simplifiées
     stats_summary = {
         "total_users": len(all_users),
         "total_sims": len(all_sims),
         "total_logins": len(all_stats),
-        "student_count": len([u for u in all_users if u.profession == "Ã‰tudiant"]),
-        "engineer_count": len([u for u in all_users if u.profession == "IngÃ©nieur"])
+        "student_count": len([u for u in all_users if u.profession == "Étudiant"]),
+        "engineer_count": len([u for u in all_users if u.profession == "Ingénieur"])
     }
     
     return render_template('admin_dashboard.html', 
