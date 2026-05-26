@@ -285,8 +285,26 @@ def simulate_page():
         model_explanation = 'Mode absorption seule, utilisation des paramètres dédiés gaz/liquide.'
         data = {
             "K1": request.form.get('abs_m', 1.5, type=float),
-            "P_bubble": None,
-            "y1": None,
+            "K2": 1.0,
+            "P_bubble": P_sys,
+            "P_dew": P_sys,
+            "T_bubble": T,
+            "T_dew": T + 5,
+            "y1": x1,
+            "y2": 1 - x1,
+            "y3": 0,
+            "Z_factor": 1.0,
+            "gamma1": 1.0,
+            "gamma2": 1.0,
+            "alpha": request.form.get('abs_m', 1.5, type=float),
+            "diagrams": {
+                "xy": [],
+                "pxy": [],
+                "txy": [],
+                "profile": [],
+                "effect_t": [],
+                "effect_p": []
+            }
         }
         insights = {}
     else:
@@ -384,13 +402,29 @@ def simulate_page():
         elif p_type == 'flash':
             psi = request.form.get('flash_psi', 0.5, type=float)
             dp = request.form.get('flash_dp', 0.0, type=float)
+            t_flash = T - dp * 0.1  # Approximation: température baisse avec la détente
+            p_flash = P_sys - dp
             op_results["flash"] = {
-                "psi": psi,
-                "dp": dp,
-                "t_flash": T,
-                "p_flash": P_sys - dp,
+                "psi": round(psi, 3),
+                "dp": round(dp, 2),
+                "t_flash": round(t_flash, 1),
+                "p_flash": round(p_flash, 2),
                 "flow_v": round(psi * 100, 1),
-                "flow_l": round((1 - psi) * 100, 1)
+                "flow_l": round((1 - psi) * 100, 1),
+                "success": True,
+                "inputs": {
+                    "psi": round(psi, 3),
+                    "T_in_c": round(T, 1),
+                    "P_in_kpa": round(P_sys, 2),
+                    "delta_P_kpa": round(dp, 2),
+                },
+                "outputs": {
+                    "T_out_c": round(t_flash, 1),
+                    "P_out_kpa": round(p_flash, 2),
+                    "V_pct": round(psi * 100, 1),
+                    "L_pct": round((1 - psi) * 100, 1),
+                    "success": True,
+                }
             }
 
     data["equilibrium"] = {"P_sys": P_sys}

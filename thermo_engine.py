@@ -243,23 +243,87 @@ def calculate_mccabe_thiele(x_f, x_d, x_b, R, q, xy_curve, F_flow=100.0):
 
 def calculate_pump(flow_rate_m3h, P_in_kpa, P_out_kpa, efficiency=0.75):
     delta_p = P_out_kpa - P_in_kpa
-    if delta_p < 0: return {"work_kw": 0, "status": "Erreur: P_out < P_in"}
+    if delta_p < 0:
+        return {
+            "work_kw": 0,
+            "status": "Erreur: P_out < P_in",
+            "success": False,
+            "inputs": {"flow_rate_m3h": flow_rate_m3h, "P_in_kpa": P_in_kpa, "P_out_kpa": P_out_kpa, "efficiency": efficiency},
+            "outputs": {"work_kw": 0, "delta_p": delta_p}
+        }
     flow_rate_m3s = flow_rate_m3h / 3600.0
     work_w = (flow_rate_m3s * delta_p * 1000) / efficiency
-    return {"work_kw": round(work_w / 1000, 2), "delta_p": delta_p}
+    work_kw = round(work_w / 1000, 2)
+    return {
+        "work_kw": work_kw,
+        "delta_p": delta_p,
+        "success": True,
+        "inputs": {
+            "flow_rate_m3h": round(flow_rate_m3h, 2),
+            "P_in_kpa": round(P_in_kpa, 2),
+            "P_out_kpa": round(P_out_kpa, 2),
+            "efficiency": round(efficiency * 100, 1)
+        },
+        "outputs": {
+            "work_kw": work_kw,
+            "delta_p": round(delta_p, 2),
+            "success": True
+        }
+    }
 
 def calculate_compressor(flow_rate_m3h, T_in_c, P_in_kpa, P_out_kpa, efficiency=0.75, gamma=1.4):
-    if P_out_kpa < P_in_kpa: return {"work_kw": 0, "status": "Erreur: P_out < P_in"}
+    if P_out_kpa < P_in_kpa:
+        return {
+            "work_kw": 0,
+            "status": "Erreur: P_out < P_in",
+            "success": False,
+            "inputs": {"flow_rate_m3h": flow_rate_m3h, "T_in_c": T_in_c, "P_in_kpa": P_in_kpa, "P_out_kpa": P_out_kpa},
+            "outputs": {"work_kw": 0, "t_out": T_in_c}
+        }
     P1 = P_in_kpa * 1000
     P2 = P_out_kpa * 1000
     Q = flow_rate_m3h / 3600.0
     work_w = (gamma / (gamma - 1)) * P1 * Q * ((P2/P1)**((gamma - 1)/gamma) - 1) / efficiency
     T_out_isentropic = (T_in_c + 273.15) * ((P2/P1)**((gamma - 1)/gamma)) - 273.15
-    return {"work_kw": round(work_w / 1000, 2), "t_out": round(T_out_isentropic, 1)}
+    work_kw = round(work_w / 1000, 2)
+    t_out = round(T_out_isentropic, 1)
+    return {
+        "work_kw": work_kw,
+        "t_out": t_out,
+        "success": True,
+        "inputs": {
+            "flow_rate_m3h": round(flow_rate_m3h, 2),
+            "T_in_c": round(T_in_c, 1),
+            "P_in_kpa": round(P_in_kpa, 2),
+            "P_out_kpa": round(P_out_kpa, 2),
+            "efficiency": round(efficiency * 100, 1)
+        },
+        "outputs": {
+            "work_kw": work_kw,
+            "T_out_c": t_out,
+            "success": True
+        }
+    }
 
 def calculate_heat_exchanger(flow_rate_kgh, cp_kj_kg, T_in, T_out):
     duty_kw = (flow_rate_kgh / 3600.0) * cp_kj_kg * (T_out - T_in)
-    return {"duty_kw": round(duty_kw, 2), "t_out": T_out}
+    duty_kw = round(duty_kw, 2)
+    return {
+        "duty_kw": duty_kw,
+        "t_out": round(T_out, 1),
+        "success": True,
+        "inputs": {
+            "flow_rate_kgh": round(flow_rate_kgh, 2),
+            "cp_kj_kg": round(cp_kj_kg, 2),
+            "T_in_c": round(T_in, 1),
+            "T_out_c": round(T_out, 1)
+        },
+        "outputs": {
+            "duty_kw": duty_kw,
+            "delta_T_c": round(T_out - T_in, 1),
+            "success": True
+        }
+    }
 
 import math
 
@@ -431,8 +495,10 @@ def calculate_lle_stages(xf, xn, ys, S, F, K):
     return {
         "n_kremser": round(n_kremser, 1) if not error else 0,
         "n_hn": steps,
+        "n_stages": steps,
         "stage_data": hn_stages,
         "error": error,
+        "success": not error,
         "E": round(E, 2),
         "K": round(K, 2),
         "binodal": binodal,
@@ -451,6 +517,21 @@ def calculate_lle_stages(xf, xn, ys, S, F, K):
             "V": S,
             "E": E_mass,
             "R": R_mass
+        },
+        "inputs": {
+            "xF": round(xf * 100, 2),
+            "xN": round(xn * 100, 2),
+            "yS": round(ys * 100, 2),
+            "F_kmol_h": round(F, 2),
+            "S_kmol_h": round(S, 2),
+            "K": round(K, 3),
+        },
+        "outputs": {
+            "n_stages": steps,
+            "n_kremser": round(n_kremser, 1) if not error else 0,
+            "E_kmol_h": round(E_mass, 2),
+            "R_kmol_h": round(R_mass, 2),
+            "success": not error,
         }
     }
 

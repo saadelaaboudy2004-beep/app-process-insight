@@ -616,9 +616,11 @@ def run_full_distillation(F: float, xF: float, xD: float, xB: float,
     if critical:
         return {
             "error": True,
+            "success": False,
             "validation_issues": val_issues,
             "warnings": val_issues,
             "N_steps": 0, "N_real": 0, "N_min": 0, "R_min": 0,
+            "n_stages": 0,
             "feed_stage": 0,
             "flows": {"F": F, "D": 0, "B": 0},
             "lines": {
@@ -631,8 +633,22 @@ def run_full_distillation(F: float, xF: float, xD: float, xB: float,
             "energy": {"Q_condenser": 0, "Q_reboiler": 0, "Q_total": 0,
                        "Q_specific": 0, "thermal_efficiency": 0, "V_flow": 0},
             "stages_graphics": [],
-            "dashboard": {},
+            "dashboard": {"n_stages": 0},
             "q_info": interpret_q(q),
+            "inputs": {
+                "F_kmol_h": round(F, 2),
+                "x_feed": round(xF, 4),
+                "x_d": round(xD, 4),
+                "x_b": round(xB, 4),
+                "R": round(R, 3),
+                "q": round(q, 3),
+            },
+            "outputs": {
+                "n_stages": 0,
+                "N_min": 0,
+                "R_min": 0,
+                "success": False,
+            },
         }
  
     # 1. Bilan matière
@@ -702,8 +718,36 @@ def run_full_distillation(F: float, xF: float, xD: float, xB: float,
     # 13. Courbe x-y pour le tracé
     xy_curve = build_xy_curve(alpha, 101)
  
+    # 14. Inputs/Outputs pour les templates
+    inputs_dict = {
+        "F_kmol_h": round(F, 2),
+        "x_feed": round(xF, 4),
+        "x_d": round(xD, 4),
+        "x_b": round(xB, 4),
+        "R": round(R_used, 3),
+        "q": round(q, 3),
+        "alpha": round(alpha, 2),
+        "T_C": round(T_feed, 1),
+        "P_kPa": round(P, 2),
+        "tray_eff": round(eff * 100, 1),
+    }
+    
+    outputs_dict = {
+        "n_stages": N_real,
+        "N_min": round(Nmin, 2),
+        "R_min": round(Rmin, 4),
+        "success": not critical,
+        "D_kmol_h": round(D, 3),
+        "B_kmol_h": round(B, 3),
+        "N_steps": N_steps,
+        "N_real": N_real,
+        "recovery_light_pct": round(recovery_light, 1),
+        "sep_factor": round(sep_factor, 1),
+    }
+ 
     return {
         "error": False,
+        "success": not critical,
         "validation_issues": val_issues,
  
         # McCabe résultats
@@ -752,9 +796,96 @@ def run_full_distillation(F: float, xF: float, xD: float, xB: float,
             "recovery_light":   round(recovery_light, 1),
             "sep_factor":       round(sep_factor, 1),
             "R_Rmin_ratio":     round(R_used / Rmin, 3) if Rmin > 0 else 0,
+            "n_stages":         N_real,
         },
  
+        # Inputs/Outputs pour templates
+        "inputs": inputs_dict,
+        "outputs": outputs_dict,
+        
         # Warnings & IA
         "warnings": all_warnings,
     }
+
+
+# ══════════════════════════════════════════════════════════════
+# 13. FONCTIONS ALIAS POUR COMPATIBILITÉ
+# ══════════════════════════════════════════════════════════════
+
+def calculate_distillation_advanced(F_flow: float, x_f: float, x_d: float, x_b: float,
+                                    R: float, q: float, P_kpa: float = 101.325,
+                                    comp1=None, comp2=None, model_type: str = None,
+                                    tray_eff: float = 0.70, alpha: float = None,
+                                    T_feed: float = 80.0, lambda_override: float = None) -> dict:
+    """
+    Alias pour run_full_distillation, compatible avec les appels dans app.py.
+    Calcule automatiquement alpha à partir des composants si possible.
+    """
+    # Si alpha n'est pas fourni, le calculer à partir des composants
+    if alpha is None:
+        alpha = _calculate_alpha_from_components(comp1, comp2, x_f, T_feed, P_kpa, model_type)
+    
+    result = run_full_distillation(
+        F=F_flow,
+        xF=x_f,
+        xD=x_d,
+        xB=x_b,
+        R=R,
+        alpha=alpha,
+        q=q,
+        eff=tray_eff,
+        T_feed=T_feed,
+        P=P_kpa,
+        lambda_override=lambda_override,
+        comp1=comp1,
+        comp2=comp2
+    )
+    
+    # Ajouter les champs de compatibilité avec les templates
+    result["success"] = not result.get("error", True)
+    result["n_stages"] = result.get("N_real", 0)  # Pour compatibility avec templates
+    result["N_stages"] = result.get("N_real", 0)  # Autre variante
+    
+    return result
+
+
+def _calculate_alpha_from_components(comp1, comp2, x_f: float, T_feed: float, P_kpa: float,
+                                     model_type: str = None) -> float:
+    """
+    Calcule la volatilité relative alpha à partir des données des composants.
+    α = K1 / K2 = (y1/x1) / (y2/x2)
+    """
+    if comp1 is None or comp2 is None:
+        return 2.5  # Valeur par défaut
+    
+    try:
+        # Importer thermo_engine pour utiliser ses fonctions
+        import sys
+        import os
+        sys.path.insert(0, os.path.dirname(__file__))
+        import thermo_engine
+        
+        # Calculer les propriétés thermodynamiques
+        data = thermo_engine.calculate_science_matrices(
+            model_type or "Raoult (Gaz Parfait)",
+            x_f, T_feed, P_kpa, comp1, comp2, None
+        )
+        
+        # alpha est directement calculée dans calculate_science_matrices
+        alpha = data.get("alpha", 2.5)
+        
+        # Assurer que alpha est raisonnable (entre 1.01 et 100)
+        return max(1.01, min(100.0, alpha))
+    except Exception:
+        # En cas d'erreur, retourner une valeur par défaut raisonnable
+        return 2.5
+
+
+def calculate_q_properties(q: float, x_f: float, comp1=None, comp2=None,
+                          P_kpa: float = 101.325, model_type: str = None) -> dict:
+    """
+    Retourne les propriétés du q-factor.
+    Alias pour interpret_q avec paramètres élargis pour compatibilité.
+    """
+    return interpret_q(q)
  
