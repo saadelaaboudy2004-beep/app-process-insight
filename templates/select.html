@@ -4,10 +4,10 @@
 <div class="selector-container" style="margin-top: 2rem;">
     <div style="text-align: center; margin-bottom: 2rem;">
         <h2 style="font-family: var(--font-heading); font-size: 2.5rem; font-weight: 800; background: linear-gradient(135deg, #fff 50%, var(--sunset-amber) 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 0.5rem; letter-spacing: -1px;">
-            Sélectionnez vos Procédés Simultanés
+            Sélectionnez une opération
         </h2>
         <p style="color: var(--text-muted); max-width: 600px; margin: 0 auto; font-size: 1rem; line-height: 1.5;">
-            Choisissez une ou plusieurs opérations unitaires à simuler et configurer simultanément. ProcessInsight analysera l'ensemble du procédé.
+            Choisissez une opération unitaire à simuler, puis saisissez ses paramètres spécifiques. Seule une opération est autorisée à la fois.
         </p>
     </div>
 
@@ -19,7 +19,7 @@
                 <div class="selector-icon">🔥</div>
                 <div class="selector-title">Distillation</div>
                 <div class="selector-desc">Colonne fractionnée avec plateaux d'équilibre et McCabe-Thiele.</div>
-                <input type="checkbox" name="process" value="distillation" style="display: none;">
+                <input type="radio" name="process" value="distillation" style="display: none;">
             </div>
 
             <!-- Flash Card -->
@@ -28,7 +28,7 @@
                 <div class="selector-icon">⚡</div>
                 <div class="selector-title">Séparateur Flash</div>
                 <div class="selector-desc">Ballon de vaporisation instantanée adiabatique ou isotherme.</div>
-                <input type="checkbox" name="process" value="flash" style="display: none;">
+                <input type="radio" name="process" value="flash" style="display: none;">
             </div>
 
             <!-- Absorption Card -->
@@ -37,7 +37,7 @@
                 <div class="selector-icon">🫧</div>
                 <div class="selector-title">Absorption</div>
                 <div class="selector-desc">Lavage de gaz par solvant liquide sélectif (Méthode de Kremser).</div>
-                <input type="checkbox" name="process" value="absorption" style="display: none;">
+                <input type="radio" name="process" value="absorption" style="display: none;">
             </div>
 
             <!-- Extraction Card -->
@@ -45,8 +45,8 @@
                 <div class="checkbox-indicator"></div>
                 <div class="selector-icon">🧪</div>
                 <div class="selector-title">Extraction L-L</div>
-                <div class="selector-desc">Extraction liquide-liquide avec solvant et courbe de partage.</div>
-                <input type="checkbox" name="process" value="extraction" style="display: none;">
+                <div class="selector-desc">Colonne L-L : McCabe-Thiele, Kremser, Hunter-Nash et bilans matière.</div>
+                <input type="radio" name="process" value="extraction" style="display: none;">
             </div>
 
             <!-- Pump Card -->
@@ -55,7 +55,7 @@
                 <div class="selector-icon">⚙️</div>
                 <div class="selector-title">Pompe</div>
                 <div class="selector-desc">Transport de liquide, hausse de pression et calcul NPSH.</div>
-                <input type="checkbox" name="process" value="pump" style="display: none;">
+                <input type="radio" name="process" value="pump" style="display: none;">
             </div>
 
             <!-- Compressor Card -->
@@ -64,7 +64,7 @@
                 <div class="selector-icon">💨</div>
                 <div class="selector-title">Compresseur</div>
                 <div class="selector-desc">Compression de gaz isentropique et puissance requise.</div>
-                <input type="checkbox" name="process" value="compressor" style="display: none;">
+                <input type="radio" name="process" value="compressor" style="display: none;">
             </div>
 
             <!-- Heat Exchanger Card -->
@@ -73,7 +73,7 @@
                 <div class="selector-icon">🌡️</div>
                 <div class="selector-title">Échangeur</div>
                 <div class="selector-desc">Échange thermique co-courant ou contre-courant.</div>
-                <input type="checkbox" name="process" value="heat_exchanger" style="display: none;">
+                <input type="radio" name="process" value="heat_exchanger" style="display: none;">
             </div>
         </div>
 
@@ -87,12 +87,21 @@
 {% block scripts %}
 <script>
     function toggleSelection(card) {
-        card.classList.toggle('selected');
-        const checkbox = card.querySelector('input[type="checkbox"]');
-        checkbox.checked = !checkbox.checked;
+        const radio = card.querySelector('input[type="radio"]');
+        if (radio.checked) {
+            return;
+        }
+        document.querySelectorAll('.selector-card.selected').forEach((otherCard) => {
+            otherCard.classList.remove('selected');
+            const otherRadio = otherCard.querySelector('input[type="radio"]');
+            if (otherRadio) {
+                otherRadio.checked = false;
+            }
+        });
+        card.classList.add('selected');
+        radio.checked = true;
         
-        // Activer / Désactiver le bouton Suivant
-        const anyChecked = document.querySelectorAll('input[type="checkbox"]:checked').length > 0;
+        const anyChecked = document.querySelectorAll('input[type="radio"]:checked').length > 0;
         const btn = document.getElementById('submit-btn');
         if (anyChecked) {
             btn.style.opacity = '1';

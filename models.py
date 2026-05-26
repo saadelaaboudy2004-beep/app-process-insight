@@ -69,7 +69,14 @@ class Component(db.Model):
     tc = db.Column(db.Float, nullable=True)
     pc = db.Column(db.Float, nullable=True) 
     omega = db.Column(db.Float, nullable=True) 
-    polarity = db.Column(db.String(20), default="non-polar") 
+    polarity = db.Column(db.String(20), default="non-polar")
+    is_solvent = db.Column(db.Boolean, default=False)
+    hansen_d = db.Column(db.Float, nullable=True)
+    hansen_p = db.Column(db.Float, nullable=True)
+    hansen_h = db.Column(db.Float, nullable=True)
+    mw = db.Column(db.Float, nullable=True)
+    dielectric = db.Column(db.Float, nullable=True)
+    solvent_class = db.Column(db.String(30), nullable=True)
 
     def to_dict(self):
         return {
@@ -77,5 +84,8 @@ class Component(db.Model):
             "name": self.name,
             "formula": self.formula,
             "antoine": {"A": self.antoine_A, "B": self.antoine_B, "C": self.antoine_C},
-            "tc": self.tc, "pc": self.pc, "omega": self.omega, "polarity": self.polarity
+            "tc": self.tc, "pc": self.pc, "omega": self.omega, "polarity": self.polarity,
+            "is_solvent": self.is_solvent,
+            "hansen": {"d": self.hansen_d, "p": self.hansen_p, "h": self.hansen_h},
+            "mw": self.mw, "dielectric": self.dielectric, "solvent_class": self.solvent_class,
         }
